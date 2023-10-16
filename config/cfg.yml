@@ -1,0 +1,7 @@
+SnmpCfg:
+  ip_olt : 192.0.2.174
+  community : public
+
+ServerCfg:
+  host : localhost
+  port : 8080
