@@ -1,0 +1,10 @@
+SnmpCfg:
+  ip : 192.0.2.174
+  community : public
+
+ServerCfg:
+  host : localhost
+  port : 8080
+
+OltCfg:
+  baseoid : .1.3.6.1.4.1.3902.1082
