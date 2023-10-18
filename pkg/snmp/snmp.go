@@ -3,7 +3,7 @@ package snmp
 import (
 	"fmt"
 	"github.com/gosnmp/gosnmp"
-	"github.com/sumitroajiprabowo/go-snmp-olt-c320/config"
+	"github.com/Cepat-Kilat-Teknologi/go-snmp-olt-c320/config"
 	"time"
 )
 
