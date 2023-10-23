@@ -1,15 +1,14 @@
 package app
 
 import (
-	"net/http"
-
 	"github.com/go-chi/chi/v5"
 	mdl "github.com/go-chi/chi/v5/middleware"
 	"github.com/Cepat-Kilat-Teknologi/go-snmp-olt-zte-c320/internal/handler"
 	"github.com/Cepat-Kilat-Teknologi/go-snmp-olt-zte-c320/internal/middleware"
+	"net/http"
 )
 
-func loadRoutes(onuHandler *handler.OnuHandler) *chi.Mux {
+func loadRoutes(onuHandler *handler.OnuHandler) http.Handler {
 	router := chi.NewRouter()
 
 	// Middleware for logging requests
@@ -19,20 +18,10 @@ func loadRoutes(onuHandler *handler.OnuHandler) *chi.Mux {
 	router.Use(middleware.CorsMiddleware())
 
 	// Define a simple root endpoint
-	router.Get("/", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		write, err := w.Write([]byte("Hello, this is the root endpoint!"))
-		if err != nil {
-			return
-		}
-		_ = write
-	})
+	router.Get("/", rootHandler)
 
 	// Create a group for /api/v1/
 	apiV1Group := chi.NewRouter()
-	router.Route("/api/v1", func(r chi.Router) {
-		r.Mount("/", apiV1Group)
-	})
 
 	apiV1Group.Route("/board", func(r chi.Router) {
 		r.Get("/{board_id}/pon/{pon_id}", onuHandler.GetByBoardIDAndPonID)
@@ -40,7 +29,13 @@ func loadRoutes(onuHandler *handler.OnuHandler) *chi.Mux {
 		r.Get("/{board_id}/pon/{pon_id}/onu_id/empty", onuHandler.GetEmptyOnuID)
 		r.Get("/{board_id}/pon/{pon_id}/onu_id/update", onuHandler.UpdateEmptyOnuID)
 		r.Get("/{board_id}/page/pon/{pon_id}", onuHandler.GetByBoardIDAndPonIDWithPaginate)
+		r.Get("/{board_id}/pon/{pon_id}/onu_id/empty/queue", onuHandler.GetEmptyOnuIDQueue)
 	})
-
+	router.Mount("/api/v1", apiV1Group)
 	return router
+}
+
+func rootHandler(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("Hello, this is the root endpoint!"))
 }
