@@ -1,5 +1,6 @@
 SnmpCfg:
   ip : "192.0.2.174"
+  port : "161"
   community : "public"
 
 OltCfg:
