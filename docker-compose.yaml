@@ -8,7 +8,29 @@ services:
       context: .
       target: dev
     command: air -c .air.toml
+    environment:
+      - APP_ENV=development
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_DB=0
+      - REDIS_MIN_IDLE_CONNECTIONS=200
+      - REDIS_POOL_SIZE=12000
+      - REDIS_POOL_TIMEOUT=240
+      - SNMP_HOST=192.0.2.174
+      - SNMP_PORT=161
+      - SNMP_COMMUNITY=public
     volumes:
       - ./:/app
+    depends_on:
+      - redis
     ports:
       - "8081:8081"
+
+  redis:
+    container_name: redis
+    image: redis:7.2
+    #    command: redis-server /usr/local/etc/redis/redis.conf
+    ports:
+      - "6379:6379"
+  #    volumes:
+  #      - ./config/redis.conf:/usr/local/etc/redis/redis.conf
