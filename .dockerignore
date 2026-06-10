@@ -5,3 +5,6 @@ Dockerfile
 *.toml
 !.air.toml
 /sumitroajiprabowo/
+examples/kustomize/overlays/*-dev/
+.env
+.env.*
