@@ -94,3 +94,6 @@ AGENTS.md
 graphify-out/
 .playwright-mcp/
 coverage*.out
+.claude/HANDOFF.md
+.claude/tasks/
+.claude/settings.local.json
