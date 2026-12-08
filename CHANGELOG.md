@@ -7,9 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-08
+
+### Changed
+- Aligned `.env.example`, `docs/AGENT_REFERENCE.md`, and `README.md` with the
+  environment variables read by the code: documented `OLT_TIMEZONE`,
+  `SNMP_MAX_CONCURRENT`, `SNMP_TIMEOUT_SECONDS`, `SNMP_RETRIES`,
+  `SNMP_MAX_REPETITIONS`, `REGISTRY_STARTUP_TIMEOUT`, `REGISTRY_POLL_INTERVAL`,
+  `OTEL_ENABLED`, and `OTEL_EXPORTER_OTLP_ENDPOINT`; removed unused
+  `REGISTRY_REFRESH` and `OTEL_SERVICE_NAME` references.
+- Removed `.idea/` files from git tracking (already ignored in `.gitignore`).
+- Standardized Kubernetes, Kustomize, and Helm probes to `/healthz` (liveness)
+  and `/readyz` (readiness), bumped Helm chart version to `3.2.2`, and aligned
+  `gitleaks.yml` to `actions/checkout@v7`.
+
 ### Fixed
 - Raised the server write timeout from 30s to 95s so that it exceeds the 90s
   request timeout. Slow cold-cache queries are no longer cut off at 30s.
+- **SNMP cancellation and errors.** A canceled request stops waiting for SNMP,
+  including for a free pool slot. The health check no longer holds the registry
+  lock while pinging. ONU detail returns an error when every field read fails,
+  and logs one warning when only some fail.
+- **Cache refresh and invalidation.** At most one background refresh runs per
+  board/PON, with a 90s limit and independent of the triggering request. A
+  `?nocache=true` read no longer shares the result of a cached read that is in
+  flight. Cache invalidation now also removes the empty ONU ID list.
+- Graceful shutdown waits `SHUTDOWN_TIMEOUT` (default `90s`, was a fixed 10s)
+  and logs with zap. The example manifests set
+  `terminationGracePeriodSeconds: 95` to match.
+- Helm chart `3.2.3`: sets `terminationGracePeriodSeconds` to 95.
+- `POST /api/v1/webhook/test` and `/notify` make one delivery attempt within
+  10s and answer `502` on failure. Invalid JSON bodies get `400`; empty bodies
+  stay valid.
+- A webhook 4xx other than 408 and 429 is no longer retried. It is logged with
+  scheme and host only and counted in `snmp_webhook_rejected_total{status}`.
+- An unverified trap can no longer replace a verified alarm queued
+  concurrently for the same ONU.
+- **SNMP trap receive loop no longer blocks on handler work, and bind failures
+  no longer hang startup.** Accepted traps are processed by a bounded worker
+  pool (overflow drops with `snmp_traps_dropped_total{reason="queue_full"}`),
+  `Close()` stops workers cleanly without leaking goroutines, and startup waits
+  on listener readiness, start error, context cancel, or a short timeout—logging
+  an error and continuing to serve HTTP if the trap listener fails to start.
+- **RX power alerts replaced queued offline alarms.** The power monitor reads a
+  cached ONU list, so it could queue a power alert for an ONU that had just
+  gone offline. That removed the offline alarm, and nothing was sent. A power
+  alert no longer replaces a queued status alarm for the same ONU.
+- **Alarms were lost when the OLT did not answer SNMP.** A failed status check,
+  on trap receive or on flush, dropped the alarm. An unreadable status counted
+  as "Online". With batching enabled, these alarms now stay queued and are
+  checked again on the next flush, for up to 24 hours. A flush stops after 3
+  failed checks in a row. An alarm whose severity changed moves to the matching
+  queue instead of being dropped.
+- **Alarms were lost when the webhook was down.** The batcher removed alarms, or
+  marked them as notified, before sending them. They now stay queued until the
+  webhook answers 2xx and are retried on the next flush after a network error,
+  5xx, 408 or 429. Other 4xx responses drop the batch with an error log.
+- Paginated ONU list: `page=0`, a negative `page` or `limit`, or a huge `page`
+  no longer panics. `page` is clamped to 1 or more and `limit` to 1..100, as
+  the OpenAPI spec states. An SNMP failure now returns an error instead of
+  `404 ONU data not found`.
 
 ### Security
 - Moved the runtime image to distroless Debian 13 to pick up updated
@@ -56,12 +113,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Slack URLs carry the credential there, and it was logged on every successful
   send and every network error. Only the scheme and host are logged now.
   Rotate the webhook credential if older logs were readable by others.
-- The audit log `ip` no longer comes from a client-supplied `X-Forwarded-For`
-  or `X-Real-IP`. Both were read from any caller (leftmost XFF entry), so a
-  caller could write its own audit IP. They are now honored only when the TCP
-  peer is in `RATE_LIMIT_TRUSTED_PROXIES` (default empty: trust nobody), with
-  the XFF chain walked right to left to the first untrusted hop. The fallback
-  drops the port from `RemoteAddr`. A malformed value fails startup.
 - **`API_KEY` or `API_USERS` required in production.** The service
   refuses to start when `APP_ENV=production` and neither `API_KEY` nor
   `API_USERS` is set. Set `APP_ENV=development` to bypass for local dev.
@@ -72,67 +123,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`) across
   Kubernetes, Kustomize, and Helm manifests.
 
+## [3.4.0] - 2026-11-02
+
+Includes the entries from 3.3.4 and 3.3.5.
+
 ### Added
 - `SENTRY_ENVIRONMENT` and `SENTRY_RELEASE` override the Sentry environment
   (default `APP_ENV`) and release (default `snmp-olt-zte@<version>`).
 
 ### Changed
 - Sentry release is now `snmp-olt-zte@<version>` instead of the bare version.
-- Aligned `.env.example`, `docs/AGENT_REFERENCE.md`, and `README.md` with the
-  environment variables read by the code: documented `OLT_TIMEZONE`,
-  `SNMP_MAX_CONCURRENT`, `SNMP_TIMEOUT_SECONDS`, `SNMP_RETRIES`,
-  `SNMP_MAX_REPETITIONS`, `REGISTRY_STARTUP_TIMEOUT`, `REGISTRY_POLL_INTERVAL`,
-  `OTEL_ENABLED`, and `OTEL_EXPORTER_OTLP_ENDPOINT`; removed unused
-  `REGISTRY_REFRESH` and `OTEL_SERVICE_NAME` references.
-- Removed `.idea/` files from git tracking (already ignored in `.gitignore`).
-- Standardized Kubernetes, Kustomize, and Helm probes to `/healthz` (liveness)
-  and `/readyz` (readiness), bumped Helm chart version to `3.2.2`, and aligned
-  `gitleaks.yml` to `actions/checkout@v7`.
 
 ### Fixed
-- **SNMP cancellation and errors.** A canceled request stops waiting for SNMP,
-  including for a free pool slot. The health check no longer holds the registry
-  lock while pinging. ONU detail returns an error when every field read fails,
-  and logs one warning when only some fail.
-- **Cache refresh and invalidation.** At most one background refresh runs per
-  board/PON, with a 90s limit and independent of the triggering request. A
-  `?nocache=true` read no longer shares the result of a cached read that is in
-  flight. Cache invalidation now also removes the empty ONU ID list.
-- Graceful shutdown waits `SHUTDOWN_TIMEOUT` (default `90s`, was a fixed 10s)
-  and logs with zap. The example manifests set
-  `terminationGracePeriodSeconds: 95` to match.
-- Helm chart `3.2.3`: sets `terminationGracePeriodSeconds` to 95.
-- `POST /api/v1/webhook/test` and `/notify` make one delivery attempt within
-  10s and answer `502` on failure. Invalid JSON bodies get `400`; empty bodies
-  stay valid.
-- A webhook 4xx other than 408 and 429 is no longer retried. It is logged with
-  scheme and host only and counted in `snmp_webhook_rejected_total{status}`.
-- An unverified trap can no longer replace a verified alarm queued
-  concurrently for the same ONU.
-- **SNMP trap receive loop no longer blocks on handler work, and bind failures
-  no longer hang startup.** Accepted traps are processed by a bounded worker
-  pool (overflow drops with `snmp_traps_dropped_total{reason="queue_full"}`),
-  `Close()` stops workers cleanly without leaking goroutines, and startup waits
-  on listener readiness, start error, context cancel, or a short timeout—logging
-  an error and continuing to serve HTTP if the trap listener fails to start.
-- **RX power alerts replaced queued offline alarms.** The power monitor reads a
-  cached ONU list, so it could queue a power alert for an ONU that had just
-  gone offline. That removed the offline alarm, and nothing was sent. A power
-  alert no longer replaces a queued status alarm for the same ONU.
-- **Alarms were lost when the OLT did not answer SNMP.** A failed status check,
-  on trap receive or on flush, dropped the alarm. An unreadable status counted
-  as "Online". With batching enabled, these alarms now stay queued and are
-  checked again on the next flush, for up to 24 hours. A flush stops after 3
-  failed checks in a row. An alarm whose severity changed moves to the matching
-  queue instead of being dropped.
-- **Alarms were lost when the webhook was down.** The batcher removed alarms, or
-  marked them as notified, before sending them. They now stay queued until the
-  webhook answers 2xx and are retried on the next flush after a network error,
-  5xx, 408 or 429. Other 4xx responses drop the batch with an error log.
-- Paginated ONU list: `page=0`, a negative `page` or `limit`, or a huge `page`
-  no longer panics. `page` is clamped to 1 or more and `limit` to 1..100, as
-  the OpenAPI spec states. An SNMP failure now returns an error instead of
-  `404 ONU data not found`.
 - CI image builds now pass `APP_VERSION`, `APP_COMMIT` and `APP_BUILD_TIME`
   to the Dockerfile, so images report the tag (tag builds) or the short SHA
   (main builds) instead of `dev`.
@@ -158,6 +160,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registered its signal handler. It now polls `/healthz` on a reserved port
   with a deadline, guards the test binary against an early SIGTERM, and
   repeats SIGTERM until `main` returns.
+
+### Security
+- The audit log `ip` no longer comes from a client-supplied `X-Forwarded-For`
+  or `X-Real-IP`. Both were read from any caller (leftmost XFF entry), so a
+  caller could write its own audit IP. They are now honored only when the TCP
+  peer is in `RATE_LIMIT_TRUSTED_PROXIES` (default empty: trust nobody), with
+  the XFF chain walked right to left to the first untrusted hop. The fallback
+  drops the port from `RemoteAddr`. A malformed value fails startup.
 
 ## [3.3.3] - 2026-09-24
 
@@ -516,7 +526,9 @@ No endpoint URLs changed. Only the JSON envelope of responses changed. Health en
 - Docker support
 - Air hot reload for development
 
-[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.0...HEAD
+[3.5.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.4.0...v3.5.0
+[3.4.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.3.3...v3.4.0
 [3.0.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v2.1.1...v3.0.0
 [2.1.1]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v1.0.0...v2.1.0
