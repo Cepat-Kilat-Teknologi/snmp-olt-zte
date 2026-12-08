@@ -1,13 +1,47 @@
 package trap
 
 import (
+	"bytes"
 	"net"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/metrics"
 	"github.com/gosnmp/gosnmp"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
+
+func allowAllTestSources(t *testing.T, raw string) *SourceAllowlist {
+	t.Helper()
+	return NewSourceAllowlist(mustParseSources(t, raw), nil)
+}
+
+func waitEvent(t *testing.T, ch <-chan model.TrapEvent) model.TrapEvent {
+	t.Helper()
+	select {
+	case ev := <-ch:
+		return ev
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for trap event")
+		return model.TrapEvent{}
+	}
+}
+
+func captureZapLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	enc := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
+	core := zapcore.NewCore(enc, zapcore.AddSync(&buf), zapcore.DebugLevel)
+	restore := logger.SetForTest(zap.New(core))
+	t.Cleanup(restore)
+	return &buf
+}
 
 func TestNewListener(t *testing.T) {
 	cfg := ListenerConfig{
@@ -263,17 +297,20 @@ func TestClose_WithoutStart(t *testing.T) {
 }
 
 func TestHandleTrap_ONUStatus(t *testing.T) {
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port:      1620,
-		Community: "public",
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.1"),
 		OnEvent: func(event model.TrapEvent) {
-			received = event
+			ch <- event
 		},
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{
 				Name:  ".1.3.6.1.4.1.3902.1082.500.10.2.3.8.1.4.285278465.23",
@@ -284,6 +321,7 @@ func TestHandleTrap_ONUStatus(t *testing.T) {
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
 	if received.Board != 1 || received.PON != 1 || received.OnuID != 23 {
 		t.Errorf("Expected board=1 pon=1 onu=23, got board=%d pon=%d onu=%d", received.Board, received.PON, received.OnuID)
@@ -291,23 +329,26 @@ func TestHandleTrap_ONUStatus(t *testing.T) {
 	if received.EventType != "LOS" {
 		t.Errorf("Expected LOS, got %s", received.EventType)
 	}
-	if received.Source != "192.168.1.1" {
-		t.Errorf("Expected source 192.168.1.1, got %s", received.Source)
+	if received.Source != "192.0.2.1" {
+		t.Errorf("Expected source 192.0.2.1, got %s", received.Source)
 	}
 }
 
 func TestHandleTrap_ONUOfflineReason(t *testing.T) {
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port:      1620,
-		Community: "public",
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "198.51.100.1"),
 		OnEvent: func(event model.TrapEvent) {
-			received = event
+			ch <- event
 		},
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("10.0.0.1"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("198.51.100.1"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{
 				Name:  ".1.3.6.1.4.1.3902.1082.500.10.2.3.8.1.4.285278465.10",
@@ -323,6 +364,7 @@ func TestHandleTrap_ONUOfflineReason(t *testing.T) {
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
 	if received.EventType != "PowerOff" {
 		t.Errorf("Expected PowerOff from offline reason, got %s", received.EventType)
@@ -333,17 +375,20 @@ func TestHandleTrap_ONUOfflineReason(t *testing.T) {
 }
 
 func TestHandleTrap_ONUIndex_ByteName(t *testing.T) {
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port:      1620,
-		Community: "public",
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.1"),
 		OnEvent: func(event model.TrapEvent) {
-			received = event
+			ch <- event
 		},
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{
 				Name:  ".1.3.6.1.4.1.3902.1082.500.10.2.3.3.1.2.285278721.5",
@@ -354,6 +399,7 @@ func TestHandleTrap_ONUIndex_ByteName(t *testing.T) {
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
 	if received.Board != 2 || received.PON != 1 || received.OnuID != 5 {
 		t.Errorf("Expected board=2 pon=1 onu=5, got board=%d pon=%d onu=%d", received.Board, received.PON, received.OnuID)
@@ -364,17 +410,20 @@ func TestHandleTrap_ONUIndex_ByteName(t *testing.T) {
 }
 
 func TestHandleTrap_ONUIndex_StringName(t *testing.T) {
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port:      1620,
-		Community: "public",
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.1"),
 		OnEvent: func(event model.TrapEvent) {
-			received = event
+			ch <- event
 		},
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{
 				Name:  ".1.3.6.1.4.1.3902.1082.500.10.2.3.3.1.2.285278470.3",
@@ -385,6 +434,7 @@ func TestHandleTrap_ONUIndex_StringName(t *testing.T) {
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
 	if received.Board != 1 || received.PON != 6 || received.OnuID != 3 {
 		t.Errorf("Expected board=1 pon=6 onu=3, got board=%d pon=%d onu=%d", received.Board, received.PON, received.OnuID)
@@ -395,17 +445,20 @@ func TestHandleTrap_ONUIndex_StringName(t *testing.T) {
 }
 
 func TestHandleTrap_UnknownOIDs(t *testing.T) {
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port:      1620,
-		Community: "public",
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "198.51.100.5"),
 		OnEvent: func(event model.TrapEvent) {
-			received = event
+			ch <- event
 		},
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("10.0.0.5"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("198.51.100.5"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{
 				Name:  ".1.3.6.1.2.1.1.3.0",
@@ -416,31 +469,36 @@ func TestHandleTrap_UnknownOIDs(t *testing.T) {
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
 	if received.EventType != "unknown" {
 		t.Errorf("Expected event_type unknown, got %s", received.EventType)
 	}
-	if received.Source != "10.0.0.5" {
-		t.Errorf("Expected source 10.0.0.5, got %s", received.Source)
+	if received.Source != "198.51.100.5" {
+		t.Errorf("Expected source 198.51.100.5, got %s", received.Source)
 	}
 }
 
 func TestHandleTrap_EmptyVariables(t *testing.T) {
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port:      1620,
-		Community: "public",
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.1"),
 		OnEvent: func(event model.TrapEvent) {
-			received = event
+			ch <- event
 		},
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{},
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
 	if received.EventType != "unknown" {
 		t.Errorf("Expected event_type unknown for empty vars, got %s", received.EventType)
@@ -449,13 +507,16 @@ func TestHandleTrap_EmptyVariables(t *testing.T) {
 
 func TestHandleTrap_NilOnEvent(t *testing.T) {
 	listener := NewListener(ListenerConfig{
-		Port:      1620,
-		Community: "public",
-		OnEvent:   nil,
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.1"),
+		OnEvent:        nil,
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{
 				Name:  ".1.3.6.1.4.1.3902.1082.500.10.2.3.8.1.4.285278465.1",
@@ -470,18 +531,20 @@ func TestHandleTrap_NilOnEvent(t *testing.T) {
 }
 
 func TestHandleTrap_StatusWithDescription(t *testing.T) {
-	// Test the auto-generated description branch (board > 0 but no description set)
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port:      1620,
-		Community: "public",
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.1"),
 		OnEvent: func(event model.TrapEvent) {
-			received = event
+			ch <- event
 		},
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{
 				Name:  ".1.3.6.1.4.1.3902.1082.500.10.2.3.8.1.4.285278465.1",
@@ -492,9 +555,8 @@ func TestHandleTrap_StatusWithDescription(t *testing.T) {
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
-	// With the new parser, status OID sets board/pon/onu but description
-	// is only set from OIDOnuDescription — auto-generation was removed
 	if received.Board != 1 || received.PON != 1 || received.OnuID != 1 {
 		t.Errorf("Expected board=1 pon=1 onu=1, got board=%d pon=%d onu=%d", received.Board, received.PON, received.OnuID)
 	}
@@ -575,17 +637,20 @@ func TestExtractString(t *testing.T) {
 // --- handleTrap with full trap data (snmpTrapOID + ONU data) ---
 
 func TestHandleTrap_FullTrapWithSnmpTrapOID(t *testing.T) {
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port:      1620,
-		Community: "public",
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.10"),
 		OnEvent: func(event model.TrapEvent) {
-			received = event
+			ch <- event
 		},
 	})
+	defer func() { _ = listener.Close() }()
 
 	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.10"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{Name: ".1.3.6.1.2.1.1.3.0", Type: gosnmp.TimeTicks, Value: 12345},
 			{Name: OIDSnmpTrapOID, Type: gosnmp.ObjectIdentifier, Value: OIDTrapOnuOffline},
@@ -597,6 +662,7 @@ func TestHandleTrap_FullTrapWithSnmpTrapOID(t *testing.T) {
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
 	if received.EventType != "StatusChange" {
 		t.Errorf("EventType = %q, want StatusChange", received.EventType)
@@ -619,14 +685,18 @@ func TestHandleTrap_FullTrapWithSnmpTrapOID(t *testing.T) {
 }
 
 func TestHandleTrap_OnlineTrapOID(t *testing.T) {
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port: 1620, Community: "public",
-		OnEvent: func(event model.TrapEvent) { received = event },
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.1"),
+		OnEvent:        func(event model.TrapEvent) { ch <- event },
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{Name: OIDSnmpTrapOID, Type: gosnmp.ObjectIdentifier, Value: OIDTrapOnuOnline},
 			{Name: OIDOnuName + ".285278475.12", Type: gosnmp.OctetString, Value: []byte("Customer")},
@@ -634,6 +704,7 @@ func TestHandleTrap_OnlineTrapOID(t *testing.T) {
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
 	if received.EventType != "StatusChange" {
 		t.Errorf("EventType = %q, want StatusChange", received.EventType)
@@ -644,14 +715,18 @@ func TestHandleTrap_OnlineTrapOID(t *testing.T) {
 }
 
 func TestHandleTrap_SerialWithoutComma(t *testing.T) {
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port: 1620, Community: "public",
-		OnEvent: func(event model.TrapEvent) { received = event },
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.1"),
+		OnEvent:        func(event model.TrapEvent) { ch <- event },
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{Name: OIDOnuName + ".285278465.1", Type: gosnmp.OctetString, Value: []byte("Test")},
 			{Name: OIDOnuSerial + ".285278465.1", Type: gosnmp.OctetString, Value: []byte("PLAIN_SERIAL")},
@@ -659,6 +734,7 @@ func TestHandleTrap_SerialWithoutComma(t *testing.T) {
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
 	if received.SerialNumber != "PLAIN_SERIAL" {
 		t.Errorf("SerialNumber = %q, want PLAIN_SERIAL", received.SerialNumber)
@@ -666,14 +742,18 @@ func TestHandleTrap_SerialWithoutComma(t *testing.T) {
 }
 
 func TestHandleTrap_DescriptionFromOIDOnuDescription(t *testing.T) {
-	var received model.TrapEvent
+	ch := make(chan model.TrapEvent, 1)
 	listener := NewListener(ListenerConfig{
-		Port: 1620, Community: "public",
-		OnEvent: func(event model.TrapEvent) { received = event },
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.1"),
+		OnEvent:        func(event model.TrapEvent) { ch <- event },
 	})
+	defer func() { _ = listener.Close() }()
 
-	addr := &net.UDPAddr{IP: net.ParseIP("192.168.1.1"), Port: 162}
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 162}
 	packet := &gosnmp.SnmpPacket{
+		Community: "public",
 		Variables: []gosnmp.SnmpPDU{
 			{Name: OIDOnuName + ".285278465.1", Type: gosnmp.OctetString, Value: []byte("Customer")},
 			{Name: OIDOnuDescription + ".285278465.1", Type: gosnmp.OctetString, Value: "String address via string type"},
@@ -681,8 +761,199 @@ func TestHandleTrap_DescriptionFromOIDOnuDescription(t *testing.T) {
 	}
 
 	listener.handleTrap(packet, addr)
+	received := waitEvent(t, ch)
 
 	if received.Description != "String address via string type" {
 		t.Errorf("Description = %q, want string address", received.Description)
+	}
+}
+
+func TestHandleTrap_AuthRejectionAndRedaction(t *testing.T) {
+	logs := captureZapLogs(t)
+
+	var called atomic.Int32
+	listener := NewListener(ListenerConfig{
+		Port:           1620,
+		Community:      "super-secret-expected",
+		AllowedSources: allowAllTestSources(t, "192.0.2.10"),
+		OnEvent: func(event model.TrapEvent) {
+			called.Add(1)
+		},
+	})
+	defer func() { _ = listener.Close() }()
+
+	beforeSrc := testutil.ToFloat64(metrics.SNMPTrapsDroppedTotal.WithLabelValues(DropReasonUnauthorizedSource))
+	beforeComm := testutil.ToFloat64(metrics.SNMPTrapsDroppedTotal.WithLabelValues(DropReasonInvalidCommunity))
+
+	// Nil packet is ignored safely.
+	listener.handleTrap(nil, &net.UDPAddr{IP: net.ParseIP("192.0.2.10"), Port: 162})
+
+	// Nil addr drops as unauthorized_source.
+	listener.handleTrap(&gosnmp.SnmpPacket{Community: "super-secret-expected"}, nil)
+
+	// Untrusted IP with valid community drops as unauthorized_source.
+	listener.handleTrap(
+		&gosnmp.SnmpPacket{Community: "super-secret-expected"},
+		&net.UDPAddr{IP: net.ParseIP("203.0.113.99"), Port: 162},
+	)
+
+	// Allowed IP with wrong community drops as invalid_community.
+	listener.handleTrap(
+		&gosnmp.SnmpPacket{Community: "attacker-supplied-secret"},
+		&net.UDPAddr{IP: net.ParseIP("192.0.2.10"), Port: 162},
+	)
+
+	if got := testutil.ToFloat64(metrics.SNMPTrapsDroppedTotal.WithLabelValues(DropReasonUnauthorizedSource)); got != beforeSrc+2 {
+		t.Errorf("unauthorized_source count = %v, want %v", got, beforeSrc+2)
+	}
+	if got := testutil.ToFloat64(metrics.SNMPTrapsDroppedTotal.WithLabelValues(DropReasonInvalidCommunity)); got != beforeComm+1 {
+		t.Errorf("invalid_community count = %v, want %v", got, beforeComm+1)
+	}
+	if called.Load() != 0 {
+		t.Errorf("expected OnEvent not to be called, got %d", called.Load())
+	}
+
+	out := logs.String()
+	if strings.Contains(out, "super-secret-expected") {
+		t.Error("configured community string must never appear in logs")
+	}
+	if strings.Contains(out, "attacker-supplied-secret") {
+		t.Error("received community string must never appear in logs")
+	}
+	if !strings.Contains(out, DropReasonUnauthorizedSource) || !strings.Contains(out, DropReasonInvalidCommunity) {
+		t.Errorf("expected drop reasons in warning logs, got %s", out)
+	}
+}
+
+func TestHandleTrap_EmptyCommunitySkipsOnlyCommunityCheck(t *testing.T) {
+	logs := captureZapLogs(t)
+
+	ch := make(chan model.TrapEvent, 2)
+	listener := NewListener(ListenerConfig{
+		Port:           1620,
+		Community:      "",
+		AllowedSources: allowAllTestSources(t, "192.0.2.10"),
+		OnEvent:        func(event model.TrapEvent) { ch <- event },
+	})
+	defer func() { _ = listener.Close() }()
+
+	if count := strings.Count(logs.String(), "snmp_trap_community_empty_skipping_community_check"); count != 1 {
+		t.Fatalf("expected 1 startup warning for empty community, got %d", count)
+	}
+
+	// Unauthorized source is still rejected even when community is empty.
+	beforeSrc := testutil.ToFloat64(metrics.SNMPTrapsDroppedTotal.WithLabelValues(DropReasonUnauthorizedSource))
+	listener.handleTrap(
+		&gosnmp.SnmpPacket{Community: "anything"},
+		&net.UDPAddr{IP: net.ParseIP("203.0.113.5"), Port: 162},
+	)
+	if got := testutil.ToFloat64(metrics.SNMPTrapsDroppedTotal.WithLabelValues(DropReasonUnauthorizedSource)); got != beforeSrc+1 {
+		t.Errorf("unauthorized_source count = %v, want %v", got, beforeSrc+1)
+	}
+
+	// Allowed source (including IPv4-mapped IPv6) is accepted with any community.
+	listener.handleTrap(
+		&gosnmp.SnmpPacket{Community: "anything"},
+		&net.UDPAddr{IP: net.ParseIP("::ffff:192.0.2.10"), Port: 162},
+	)
+	ev := waitEvent(t, ch)
+	if ev.Source != "192.0.2.10" {
+		t.Errorf("Source = %q, want 192.0.2.10", ev.Source)
+	}
+
+	// Startup warning must not repeat per packet.
+	if count := strings.Count(logs.String(), "snmp_trap_community_empty_skipping_community_check"); count != 1 {
+		t.Errorf("expected still 1 empty-community warning, got %d", count)
+	}
+}
+
+func TestListener_BoundedWorkerPoolNonBlockingAndQueueFull(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var processed atomic.Int32
+
+	listener := NewListener(ListenerConfig{
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.10"),
+		Workers:        1,
+		QueueSize:      1,
+		OnEvent: func(event model.TrapEvent) {
+			if processed.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+		},
+	})
+
+	addr := &net.UDPAddr{IP: net.ParseIP("192.0.2.10"), Port: 162}
+	pkt := &gosnmp.SnmpPacket{Community: "public"}
+
+	beforeFull := testutil.ToFloat64(metrics.SNMPTrapsDroppedTotal.WithLabelValues(DropReasonQueueFull))
+
+	// First trap occupies the single worker; handleTrap returns without waiting for OnEvent.
+	listener.handleTrap(pkt, addr)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not pick up first event")
+	}
+
+	// Second trap fills the single-slot buffer.
+	listener.handleTrap(pkt, addr)
+
+	// Third trap overflows the queue and must drop without blocking.
+	listener.handleTrap(pkt, addr)
+
+	if got := testutil.ToFloat64(metrics.SNMPTrapsDroppedTotal.WithLabelValues(DropReasonQueueFull)); got != beforeFull+1 {
+		t.Errorf("queue_full count = %v, want %v", got, beforeFull+1)
+	}
+
+	// Closing while the worker is blocked and another item is buffered must
+	// unblock and stop the worker once the in-flight handler returns.
+	closedCh := make(chan struct{})
+	go func() {
+		_ = listener.Close()
+		close(closedCh)
+	}()
+
+	<-listener.stopCh
+	close(release)
+
+	select {
+	case <-closedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not finish after worker unblocked")
+	}
+
+	// Second Close is a no-op and handleTrap after Close is dropped cleanly.
+	if err := listener.Close(); err != nil {
+		t.Fatalf("second Close returned error: %v", err)
+	}
+	beforeFullAfterClose := testutil.ToFloat64(metrics.SNMPTrapsDroppedTotal.WithLabelValues(DropReasonQueueFull))
+	listener.handleTrap(pkt, addr)
+	if got := testutil.ToFloat64(metrics.SNMPTrapsDroppedTotal.WithLabelValues(DropReasonQueueFull)); got != beforeFullAfterClose {
+		t.Errorf("trap after Close should not increment queue_full")
+	}
+}
+
+func TestShardFor_SameONUSameWorker(t *testing.T) {
+	alarm := model.TrapEvent{Source: "192.0.2.10", Board: 1, PON: 2, OnuID: 3, EventType: "LOS"}
+	recovery := alarm
+	recovery.EventType = "Online"
+	if shardFor(alarm, 4) != shardFor(recovery, 4) {
+		t.Fatal("events of one ONU must share a worker")
+	}
+	used := map[int]bool{}
+	for id := 1; id <= 128; id++ {
+		alarm.OnuID = id
+		shard := shardFor(alarm, 4)
+		if shard < 0 || shard >= 4 {
+			t.Fatalf("shard %d out of range", shard)
+		}
+		used[shard] = true
+	}
+	if len(used) < 2 {
+		t.Fatal("expected ONUs to spread over workers")
 	}
 }

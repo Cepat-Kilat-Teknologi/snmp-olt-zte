@@ -996,3 +996,28 @@ func TestResolveDefaultOLT_OwnershipDenied(t *testing.T) {
 		})
 	}
 }
+
+func TestOLTRegistry_Hosts(t *testing.T) {
+	reg := testRegistry("olt1",
+		testOLTEntry("olt1", "198.51.100.10", 1, map[int]int{1: 16}),
+		testOLTEntry("olt2", "192.0.2.5", 1, map[int]int{1: 16}),
+		testOLTEntry("olt3", "192.0.2.5", 2, map[int]int{1: 16}),
+		testOLTEntry("olt4", "  ", 2, map[int]int{1: 16}),
+	)
+
+	got := reg.Hosts()
+	want := []string{"192.0.2.5", "198.51.100.10"}
+	if len(got) != len(want) {
+		t.Fatalf("Hosts() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("Hosts()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	reg.Close()
+	if got := reg.Hosts(); len(got) != 0 {
+		t.Errorf("Hosts() after Close = %v, want empty", got)
+	}
+}
