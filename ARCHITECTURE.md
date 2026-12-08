@@ -140,7 +140,7 @@ Metrics and audit logging are always on; there is no `METRICS_ENABLED` flag (the
 |---------|:------:|---------|
 | OTel tracing | Yes | `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME` |
 | Sentry | Yes | `SENTRY_DSN` (empty = disabled), `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE` |
-| Rate limiting | Yes | Per-IP middleware |
+| Rate limiting | Yes | Per-client token bucket (100 rps, burst 200; valid API key or client IP, idle eviction; `/health*`, `/readyz`, `/metrics` exempt) |
 | Security headers | Yes | `securityHeadersMiddleware` (always active) |
 | Body size limit | Yes | Request body limit middleware |
 

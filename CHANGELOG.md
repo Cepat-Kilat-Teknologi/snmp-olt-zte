@@ -33,6 +33,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Validated target port range `1-65535` (default `161`).
   - Failed probes now return `502` with a generic `message` while logging the
     underlying error with zap (never logging SNMP community strings).
+- **Per-client rate limiting with bounded memory.** Replaced the single global
+  token bucket with one token bucket per client (100 req/s, burst 200) running
+  after `RequestID` and `SecurityHeaders` in the middleware chain (health, readiness and
+  metrics remain exempt, and the 429 response is unchanged). Clients are keyed
+  by `X-API-Key` only when it matches a configured key (`API_USERS` or legacy
+  `API_KEY`), and otherwise by client IP (`RemoteAddr`, honoring
+  `X-Forwarded-For` / `X-Real-IP` only for peers in
+  `RATE_LIMIT_TRUSTED_PROXIES`), so unknown or rotating keys cannot allocate
+  new buckets. Idle buckets are evicted inline without background goroutines.
+- **Constant-time API key comparison.** `Authenticator` now scans every
+  configured `API_USERS` key with `crypto/subtle.ConstantTimeCompare` without
+  exiting early on match instead of using a map lookup, and `APIKeyAuth` uses
+  `crypto/subtle.ConstantTimeCompare` instead of `!=`.
 - Webhook logs no longer contain the webhook URL path. Telegram, Discord and
   Slack URLs carry the credential there, and it was logged on every successful
   send and every network error. Only the scheme and host are logged now.
