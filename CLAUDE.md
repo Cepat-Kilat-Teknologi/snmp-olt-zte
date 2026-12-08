@@ -12,16 +12,13 @@ Read-oriented HTTP adapter for monitoring ZTE C320 and C300 OLT devices via SNMP
 (both V2.1.0 share an identical MIB tree / ifIndex encoding; the populated GPON
 slots are configured via `OLT_BOARDS`).
 Exposes ONU status, optical power, uptime, and serial numbers through a
-REST API backed by a Redis cache and an SNMP connection pool. The write
-counterpart (SSH provisioning) is
-[write-olt-zte](https://github.com/Cepat-Kilat-Teknologi/write-olt-zte), which
-also consumes this service for its pre-write ONU existence checks.
+REST API backed by a Redis cache and an SNMP connection pool. Provisioning clients
+can also use it for pre-write ONU existence checks.
 
 - **Module path:** `github.com/Cepat-Kilat-Teknologi/snmp-olt-zte`
 - **Go version:** 1.26
 - **Entrypoint:** `cmd/api/main.go` → `app.New().Start(ctx)`
-- **HTTP framework:** chi v5: shared with genieacs-relay v2.0.0. Fiber v2 is used by freeradius-api and write-olt-zte. See the Framework notes section below.
-- **Reference implementations:** freeradius-api v1.2.0 (`pkg/httputil`, `pkg/logger`, `pkg/middleware/audit.go`, `pkg/metrics`), adapted to chi conventions. genieacs-relay v2.0.0 uses the same chi + leaf-package-reqctx pattern from this repo as its template.
+- **HTTP framework:** chi v5: shared with genieacs-relay v2.0.0. See the Framework notes section below.
 
 ## Module Boundaries & Import Rules
 

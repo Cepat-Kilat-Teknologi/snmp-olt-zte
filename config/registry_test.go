@@ -58,7 +58,7 @@ func TestFetchRegistryOLTS_Non200(t *testing.T) {
 	}
 }
 
-// The cold-start race: device-registry is unreachable for the first few attempts,
+// The cold-start race: the OLT registry is unreachable for the first few attempts,
 // then comes up. The retry wrapper must absorb that and return the inventory
 // rather than failing — the whole point of the v0.5.1 fix.
 func Test_fetchRegistryOLTSWithRetry_RecoversAfterRegistryReady(t *testing.T) {
@@ -152,7 +152,7 @@ func TestRegistryStartupTimeout(t *testing.T) {
 	}
 }
 
-// FetchWebhookConfig happy path: decodes the device-registry envelope.
+// FetchWebhookConfig happy path: decodes the OLT registry envelope.
 func TestFetchWebhookConfig_OK(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/webhook" || r.Header.Get("X-API-Key") != "k" {

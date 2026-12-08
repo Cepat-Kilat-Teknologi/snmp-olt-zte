@@ -17,7 +17,7 @@ jobs:
   gitleaks:
     name: gitleaks
     # Required check: scans only the commits introduced by the PR or push.
-    # Historical findings are reported by gitleaks-history until the W4.5
+    # Historical findings are reported by gitleaks-history until the planned
     # history purge, so they do not block unrelated changes.
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -54,7 +54,7 @@ jobs:
 
   gitleaks-history:
     name: gitleaks-history
-    # Weekly / manual full-history scan. Report-only until the W4.5 history
+    # Weekly / manual full-history scan. Report-only until the planned history
     # purge; never runs on pull_request/push, so it is never a required check.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

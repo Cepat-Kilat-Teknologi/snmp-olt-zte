@@ -343,12 +343,12 @@ func LoadConfig() (*Config, error) {
 		BoardPonMap:   cfg.BoardPonMap,
 	}
 	// OLTS may be supplied inline (env), via OLTS_FILE (path to a JSON file), or
-	// fetched live from device-registry (REGISTRY_URL) — the canonical inventory.
+	// fetched live from the OLT registry (REGISTRY_URL) — the canonical inventory.
 	// Precedence: OLTS > OLTS_FILE > REGISTRY_URL > legacy SNMP_*. A
 	// configured-but-failing REGISTRY_URL is still fail-fast (no silent wrong
 	// config — snmp builds its SNMP pools once at startup with no live refresher),
 	// but the fetch now retries with backoff for REGISTRY_STARTUP_TIMEOUT so a
-	// cold-start race (snmp booting before device-registry is Ready) self-resolves
+	// cold-start race (snmp booting before the OLT registry is Ready) self-resolves
 	// in-process instead of crash-looping the pod.
 	oltsJSON, err := resolveOLTSJSON(getEnv("OLTS", ""), getEnv("OLTS_FILE", ""))
 	if err != nil {
@@ -379,7 +379,7 @@ func LoadConfig() (*Config, error) {
 	}
 	cfg.APIUsers = apiUsers
 
-	// ADR-018: every service that is called directly must refuse to start in
+	// Every service that is called directly must refuse to start in
 	// production without an API key. When neither the legacy single API_KEY nor
 	// the per-tenant API_USERS registry is set, an unauthenticated production
 	// instance would accept any request.

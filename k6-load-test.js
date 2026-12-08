@@ -227,7 +227,6 @@ function apiBase(prefix) {
 
 // validateErrorEnvelope asserts the v3.0.0 error response format. Used when
 // a request returns 4xx so we can catch regressions in the response contract.
-// Reference: isp-adapter-standard wiki.
 function validateErrorEnvelope(response, name) {
   check(response, {
     [`${name} error: valid json`]: (r) => {
@@ -478,7 +477,7 @@ export function mixedOperations() {
     });
 
     // 2b. Forced-fresh serial list (?nocache=true) — bypasses + refreshes the
-    // serial-list Redis cache; the write-olt-zte pre-write check path.
+    // serial-list Redis cache; the client pre-write check path.
     group('onu_id_sn_nocache', () => {
       const url = `${base}/board/${board}/pon/${pon}/onu_id_sn?nocache=true`;
       const response = http.get(url, params({ name: 'onu_id_sn_nocache' }, key));
