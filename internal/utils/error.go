@@ -92,6 +92,10 @@ func HandleError(w http.ResponseWriter, r *http.Request, err error) {
 			logger.Warn("unauthorized", baseFields...)
 			writeError(w, http.StatusUnauthorized, "Unauthorized", requestID, appErr)
 
+		case apperrors.ErrorTypeForbidden: // -> 403 Forbidden
+			logger.Warn("forbidden", baseFields...)
+			writeError(w, http.StatusForbidden, "Forbidden", requestID, appErr)
+
 		case apperrors.ErrorTypeSNMP: // -> 503 if the OLT is unreachable, else 500
 			fields := append(baseFields, zap.Error(appErr.Err))
 			if apperrors.IsDeviceUnreachable(appErr.Err) {
@@ -172,4 +176,9 @@ func ErrorNotFound(w http.ResponseWriter, r *http.Request, err error) {
 // ErrorUnauthorized is a helper function to send a 401 Unauthorized response.
 func ErrorUnauthorized(w http.ResponseWriter, r *http.Request, err error) {
 	writeError(w, http.StatusUnauthorized, "Unauthorized", requestIDFromRequest(r), err)
+}
+
+// ErrorForbidden sends a 403 Forbidden response using the standard error envelope.
+func ErrorForbidden(w http.ResponseWriter, r *http.Request, err error) {
+	writeError(w, http.StatusForbidden, "Forbidden", requestIDFromRequest(r), err)
 }

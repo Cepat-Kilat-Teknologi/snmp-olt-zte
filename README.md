@@ -388,6 +388,15 @@ The audit log records the caller address in its `ip` field. `RATE_LIMIT_TRUSTED_
 A malformed entry fails startup. In Kubernetes, set it to the cluster pod CIDR. The rate
 limiter is a single global bucket and does not use the client IP.
 
+## Ad-Hoc SNMP Probe (`POST /api/v1/test`)
+
+`POST /api/v1/test` lets an operator UI test SNMP reachability (`sysUpTime.0`) before saving an OLT.
+
+- **Authorization**: when `API_USERS` is configured, only `role: "admin"` principals are permitted (other principals receive `403 Forbidden`). Legacy single-key (`API_KEY`) and open modes are unchanged.
+- **SSRF protection**: the target host is resolved once and every resolved address is validated before dialing the validated IP directly. Loopback, unspecified, link-local unicast/multicast (including `169.254.169.254`), multicast, broadcast, `fd00:ec2::254`, and IPv4-mapped IPv6 equivalents are rejected with `400`. Private RFC1918 and ULA unicast targets remain allowed.
+- **CIDR allowlist**: optionally set `SNMP_TEST_ALLOWED_CIDRS` (comma-separated CIDRs, e.g. `192.0.2.0/24,198.51.100.0/24`) to further restrict every resolved target address. An invalid entry fails startup.
+- **Errors**: probe failures return `502` with a generic `message` while logging the underlying error server-side (never logging SNMP community strings).
+
 ## Response Format
 
 **Success:**
@@ -405,7 +414,7 @@ limiter is a single global bucket and does not use the client IP.
 {"code": 400, "status": "Bad Request", "error_code": "VALIDATION_ERROR", "data": {"message": "board_id is not a configured GPON slot", "details": {"received": "99"}}, "request_id": "d7dhp4pciod1cuth4i80"}
 ```
 
-Error codes: `VALIDATION_ERROR`, `NOT_FOUND`, `UNAUTHORIZED`, `SNMP_ERROR`, `REDIS_ERROR`, `CONFIG_ERROR`, `INTERNAL_ERROR`.
+Error codes: `VALIDATION_ERROR`, `NOT_FOUND`, `UNAUTHORIZED`, `FORBIDDEN`, `SNMP_ERROR`, `REDIS_ERROR`, `CONFIG_ERROR`, `INTERNAL_ERROR`.
 
 | Pagination Parameter | Default | Max |
 |---------------------|---------|-----|

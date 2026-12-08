@@ -3,11 +3,9 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -72,23 +70,28 @@ func buildSNMPResponse(req []byte) []byte {
 	return nil
 }
 
-// snmpTestHandler success path (routes.go:261-264) needs an SNMP agent that
-// actually replies to the sysUpTime GET.
-func TestSnmpTestHandler_Success(t *testing.T) {
-	t.Setenv("SNMP_TIMEOUT_SECONDS", "2")
-	t.Setenv("SNMP_RETRIES", "1")
+// TestDefaultSNMPProbe_Loopback exercises defaultSNMPProbe directly against a
+// loopback UDP stub (HTTP requests to loopback are blocked by SSRF validation).
+func TestDefaultSNMPProbe_Loopback(t *testing.T) {
+	t.Setenv("SNMP_TIMEOUT_SECONDS", "1")
+	t.Setenv("SNMP_RETRIES", "0")
 	addr := newSNMPStub(t)
 
-	body := fmt.Sprintf(`{"host":"127.0.0.1","port":%d,"community":"public"}`, addr.Port)
-	req := httptest.NewRequest("POST", "/api/v1/test", strings.NewReader(body))
-	rr := httptest.NewRecorder()
-	snmpTestHandler(rr, req)
+	_, err := defaultSNMPProbe(context.Background(), "127.0.0.1", uint16(addr.Port), "public")
+	if err != nil {
+		t.Fatalf("defaultSNMPProbe against stub failed: %v", err)
+	}
 
-	// Either a clean 200 (stub replied with a parseable varbind) or 502 (the stub's
-	// echo wasn't a valid varbind). Retry a couple of times to give the success
-	// branch a chance; accept 200 as the goal.
-	if rr.Code != http.StatusOK && rr.Code != http.StatusBadGateway {
-		t.Fatalf("unexpected status=%d body=%s", rr.Code, rr.Body.String())
+	// Silent UDP socket exercises the SNMP Get error path.
+	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("udp: %v", err)
+	}
+	defer func() { _ = silent.Close() }()
+	silentAddr := silent.LocalAddr().(*net.UDPAddr)
+
+	if _, err := defaultSNMPProbe(context.Background(), "127.0.0.1", uint16(silentAddr.Port), "public"); err == nil {
+		t.Fatal("expected timeout error from silent UDP socket")
 	}
 }
 

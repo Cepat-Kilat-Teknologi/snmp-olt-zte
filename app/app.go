@@ -268,7 +268,7 @@ func (a *App) Start(ctx context.Context) error {
 	}
 
 	// Initialize router with the dynamic OLT registry and health checker.
-	a.router = loadRoutesWithRegistry(reg, checker, principals, cfg.APIKey)
+	a.router = loadRoutesWithRegistry(reg, checker, principals, cfg.APIKey, cfg.SNMPTestAllowedCIDRs...)
 
 	// Start server.
 	addr := os.Getenv("SERVER_PORT")

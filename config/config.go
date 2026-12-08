@@ -29,6 +29,9 @@ type Config struct { // Define the main configuration struct named Config
 	// TrustedProxies is RATE_LIMIT_TRUSTED_PROXIES: comma-separated CIDRs or
 	// IPs whose X-Forwarded-For / X-Real-IP the audit log honors. Empty trusts nobody.
 	TrustedProxies string `mapstructure:"-"`
+	// SNMPTestAllowedCIDRs is SNMP_TEST_ALLOWED_CIDRS: optional comma-separated
+	// CIDRs restricting targets accepted by POST /api/v1/test.
+	SNMPTestAllowedCIDRs []netip.Prefix `mapstructure:"-"`
 }
 
 // SnmpConfig contains configuration parameters for SNMP connection
@@ -229,6 +232,34 @@ func parseBoards(raw string) []int {
 	return boards
 }
 
+// parseCIDRList parses a comma-separated list of CIDR prefixes. Empty or
+// whitespace-only input returns (nil, nil). Any malformed entry fails startup.
+func parseCIDRList(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var prefixes []netip.Prefix
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid CIDR %q: %w", entry, err)
+		}
+		// Unmap IPv4-mapped IPv6 prefixes so Contains matches unmapped IPv4 addresses.
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		prefixes = append(prefixes, p.Masked())
+	}
+	if len(prefixes) == 0 {
+		return nil, fmt.Errorf("no valid CIDRs found in %q", raw)
+	}
+	return prefixes, nil
+}
+
 // LoadConfig loads configuration from environment variables
 // All sensitive data (SNMP, Redis, Server) MUST come from environment variables
 // Board/PON OID mappings are generated dynamically using mathematical formulas (no config file needed)
@@ -398,6 +429,12 @@ func LoadConfig() (*Config, error) {
 	}
 
 	cfg.TrustedProxies = getEnv("RATE_LIMIT_TRUSTED_PROXIES", "")
+
+	snmpTestCIDRs, err := parseCIDRList(getEnv("SNMP_TEST_ALLOWED_CIDRS", ""))
+	if err != nil {
+		return nil, fmt.Errorf("SNMP_TEST_ALLOWED_CIDRS: %w", err)
+	}
+	cfg.SNMPTestAllowedCIDRs = snmpTestCIDRs
 
 	// Mirror the default OLT into the legacy top-level fields so cfg-level
 	// helpers (GetBoardPonConfig, ValidateConfig) reflect the default device.

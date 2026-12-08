@@ -186,6 +186,42 @@ func TestHandleError_Unauthorized(t *testing.T) {
 	}
 }
 
+func TestErrorForbidden(t *testing.T) {
+	rr := httptest.NewRecorder()
+	err := apperrors.NewForbiddenError("admin role required")
+	ErrorForbidden(rr, newTestRequest(), err)
+
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want %d", rr.Code, http.StatusForbidden)
+	}
+	var response ErrorResponse
+	if decErr := json.NewDecoder(rr.Body).Decode(&response); decErr != nil {
+		t.Fatalf("decode: %v", decErr)
+	}
+	if response.Code != http.StatusForbidden || response.Status != "Forbidden" {
+		t.Errorf("unexpected response: %+v", response)
+	}
+	if response.ErrorCode != string(apperrors.ErrorTypeForbidden) {
+		t.Errorf("error_code = %q, want %q", response.ErrorCode, apperrors.ErrorTypeForbidden)
+	}
+}
+
+func TestHandleError_Forbidden(t *testing.T) {
+	rr := httptest.NewRecorder()
+	HandleError(rr, newTestRequest(), apperrors.NewForbiddenError("admin role required"))
+
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want %d", rr.Code, http.StatusForbidden)
+	}
+	var response ErrorResponse
+	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if response.ErrorCode != string(apperrors.ErrorTypeForbidden) {
+		t.Errorf("error_code = %q, want %q", response.ErrorCode, apperrors.ErrorTypeForbidden)
+	}
+}
+
 func TestHandleError_ValidationError(t *testing.T) {
 	rr := httptest.NewRecorder()
 	appErr := apperrors.NewValidationError("board_id must be 1 or 2",

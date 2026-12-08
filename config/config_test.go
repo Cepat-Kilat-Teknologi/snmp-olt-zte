@@ -344,6 +344,64 @@ func TestLoadConfig_TrustedProxies(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_SNMPTestAllowedCIDRs(t *testing.T) {
+	t.Run("unset", func(t *testing.T) {
+		t.Setenv("SNMP_HOST", "192.0.2.1")
+		t.Setenv("SNMP_COMMUNITY", "public")
+		t.Setenv("SNMP_TEST_ALLOWED_CIDRS", "")
+
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if len(cfg.SNMPTestAllowedCIDRs) != 0 {
+			t.Errorf("SNMPTestAllowedCIDRs = %v, want empty", cfg.SNMPTestAllowedCIDRs)
+		}
+	})
+
+	t.Run("valid list with ipv4 ipv6 mapped and trailing comma", func(t *testing.T) {
+		t.Setenv("SNMP_HOST", "192.0.2.1")
+		t.Setenv("SNMP_COMMUNITY", "public")
+		t.Setenv("SNMP_TEST_ALLOWED_CIDRS", "192.0.2.10/24, 2001:db8::1/32, ::ffff:198.51.100.0/120, ")
+
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		want := []string{"192.0.2.0/24", "2001:db8::/32", "198.51.100.0/24"}
+		if len(cfg.SNMPTestAllowedCIDRs) != len(want) {
+			t.Fatalf("len = %d, want %d (%v)", len(cfg.SNMPTestAllowedCIDRs), len(want), cfg.SNMPTestAllowedCIDRs)
+		}
+		for i, w := range want {
+			if got := cfg.SNMPTestAllowedCIDRs[i].String(); got != w {
+				t.Errorf("cidr[%d] = %q, want %q", i, got, w)
+			}
+		}
+	})
+
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{"malformed", "not-a-cidr"},
+		{"bare IP without mask", "192.0.2.10"},
+		{"out of range prefix", "192.0.2.0/33"},
+		{"only commas", " , , "},
+		{"second entry bad", "192.0.2.0/24,bad"},
+	}
+	for _, tc := range invalidCases {
+		t.Run("invalid_"+tc.name, func(t *testing.T) {
+			t.Setenv("SNMP_HOST", "192.0.2.1")
+			t.Setenv("SNMP_COMMUNITY", "public")
+			t.Setenv("SNMP_TEST_ALLOWED_CIDRS", tc.raw)
+
+			if _, err := LoadConfig(); err == nil {
+				t.Fatalf("LoadConfig(%q): expected error, got nil", tc.raw)
+			}
+		})
+	}
+}
+
 func TestLoadConfig_MissingSNMPCommunity(t *testing.T) {
 	t.Setenv("SNMP_HOST", "10.0.0.1")
 	t.Setenv("SNMP_COMMUNITY", "")

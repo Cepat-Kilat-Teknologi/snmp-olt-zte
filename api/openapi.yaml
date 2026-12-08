@@ -202,6 +202,76 @@ paths:
               schema:
                 type: string
 
+  /api/v1/test:
+    post:
+      summary: Test ad-hoc SNMP reachability
+      description: |
+        Performs a read-only SNMP `sysUpTime.0` GET against a target supplied in
+        the request body so an operator UI can verify OLT connectivity before
+        saving it to the registry.
+
+        **Authorization:** when per-tenant auth (`API_USERS`) is active, only
+        callers with `role: "admin"` may invoke this endpoint; non-admin
+        principals receive `403 Forbidden`. In legacy single-key (`API_KEY`) or
+        open mode, behavior is unchanged.
+
+        **SSRF protection:** the hostname is resolved once and every returned IP
+        is validated before connecting directly to the validated IP (preventing
+        DNS rebinding). Loopback, unspecified, link-local unicast/multicast
+        (including `169.254.169.254`), multicast, broadcast, IPv6 metadata
+        (`fd00:ec2::254`), and IPv4-mapped IPv6 equivalents are rejected with
+        `400`. Private RFC1918 and ULA unicast addresses remain allowed unless
+        further restricted with `SNMP_TEST_ALLOWED_CIDRS`.
+      operationId: testSnmpConnection
+      tags:
+        - Diagnostics
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SnmpTestRequest"
+      responses:
+        "200":
+          description: Target responded to SNMP sysUpTime GET
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/WebResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SnmpTestResult"
+              example:
+                code: 200
+                status: success
+                data:
+                  ok: true
+                  sysUpTime: "12345600"
+        "400":
+          description: Invalid payload, port out of range, or target disallowed by SSRF policy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnmpTestError"
+              example:
+                message: target host is not allowed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "502":
+          description: Target unreachable, unresolvable, or SNMP probe failed (generic error; details logged server-side)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnmpTestError"
+              example:
+                message: SNMP connection test failed
+
   /api/v1/board/{board_id}/pon/{pon_id}:
     get:
       summary: Get all ONUs for a board/PON combination
@@ -949,6 +1019,54 @@ components:
         speed_mbps:
           type: integer
           example: 10000
+    SnmpTestRequest:
+      type: object
+      description: Parameters for an ad-hoc read-only SNMP reachability probe
+      properties:
+        host:
+          type: string
+          description: Target IP address or hostname (resolved once and validated against SSRF rules)
+          example: 192.0.2.10
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 161
+          description: SNMP UDP port (1-65535, defaults to 161 when omitted)
+          example: 161
+        community:
+          type: string
+          description: SNMP v2c community string (never logged)
+          example: public
+      required:
+        - host
+        - community
+
+    SnmpTestResult:
+      type: object
+      description: Result of a successful SNMP reachability probe
+      properties:
+        ok:
+          type: boolean
+          example: true
+        sysUpTime:
+          type: string
+          description: Stringified sysUpTime.0 value returned by the device
+          example: "12345600"
+      required:
+        - ok
+        - sysUpTime
+
+    SnmpTestError:
+      type: object
+      description: Error response from POST /api/v1/test with a generic UI-safe message
+      properties:
+        message:
+          type: string
+          example: SNMP connection test failed
+      required:
+        - message
+
     WebResponse:
       type: object
       description: Standard success response wrapper
@@ -991,6 +1109,7 @@ components:
             - VALIDATION_ERROR
             - NOT_FOUND
             - UNAUTHORIZED
+            - FORBIDDEN
             - SNMP_ERROR
             - REDIS_ERROR
             - CONFIG_ERROR
@@ -1314,6 +1433,18 @@ components:
             error_code: UNAUTHORIZED
             data: invalid or missing API key
             request_id: d7dhp4pciod1cuth4i80
+    Forbidden:
+      description: Authenticated caller lacks required role
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: 403
+            status: Forbidden
+            error_code: FORBIDDEN
+            data: admin role required
+            request_id: d7dhp4pciod1cuth4i80
     NotFound:
       description: Resource not found
       content:
@@ -1367,3 +1498,5 @@ tags:
     description: Cache management operations
   - name: Uplink
     description: Uplink / card auto-detect (read-only topology discovery)
+  - name: Diagnostics
+    description: Ad-hoc connectivity probes for operator workflows
