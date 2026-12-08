@@ -942,3 +942,77 @@ func TestBatcher_AddUnverified(t *testing.T) {
 		t.Error("queued into a CRITICAL queue that is never flushed")
 	}
 }
+
+func TestBatcher_WebhookFailure(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		kept   bool
+	}{
+		{http.StatusInternalServerError, true},
+		{http.StatusTooManyRequests, true},
+		{http.StatusRequestTimeout, true},
+		{http.StatusBadRequest, false},
+	} {
+		for name, repeat := range map[string]time.Duration{"once": 0, "repeat": time.Hour} {
+			t.Run(http.StatusText(tc.status)+"/"+name, func(t *testing.T) {
+				var status, delivered atomic.Int32
+				status.Store(int32(tc.status))
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if status.Load() == http.StatusOK {
+						delivered.Add(1)
+					}
+					w.WriteHeader(int(status.Load()))
+				}))
+				defer server.Close()
+
+				b := NewBatcher(NewWebhookClient(server.URL, 0, 5, nil), nil, map[Severity]time.Duration{SeverityCritical: time.Hour})
+				b.RepeatIntervals[SeverityCritical] = repeat
+				b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LOS"})
+				b.flushSeverity(SeverityCritical)
+
+				status.Store(http.StatusOK)
+				b.flushSeverity(SeverityCritical)
+				b.flushSeverity(SeverityCritical)
+
+				want := int32(0)
+				if tc.kept {
+					want = 1
+				}
+				if delivered.Load() != want {
+					t.Errorf("expected %d alarms after the webhook recovered, got %d", want, delivered.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestBatcher_NewerEventDuringSend_StaysQueued(t *testing.T) {
+	los := model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LOS"}
+	var b *Batcher
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		b.Remove(los) // the ONU recovers and drops again while the batch is sent
+		b.Add(los)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	b = NewBatcher(NewWebhookClient(server.URL, 0, 5, nil), nil, map[Severity]time.Duration{SeverityCritical: time.Hour})
+
+	b.Add(los)
+	b.flushSeverity(SeverityCritical)
+
+	if len(b.groups[SeverityCritical]) != 1 {
+		t.Error("the newer alarm was removed with the one that was sent")
+	}
+}
+
+// A disabled webhook has nothing to retry, so the queue must not grow.
+func TestBatcher_NoWebhook_DropsBatch(t *testing.T) {
+	b := NewBatcher(nil, nil, map[Severity]time.Duration{SeverityCritical: time.Hour})
+
+	b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LOS"})
+	b.flushSeverity(SeverityCritical)
+
+	if n := len(b.groups[SeverityCritical]); n != 0 {
+		t.Errorf("expected the queue to be empty without a webhook, got %d", n)
+	}
+}
