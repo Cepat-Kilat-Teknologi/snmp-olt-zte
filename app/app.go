@@ -20,6 +20,29 @@ import (
 	"go.uber.org/zap"
 )
 
+const trapStartTimeout = 5 * time.Second
+
+// waitTrapListener waits until the trap listener signals readiness, exits early,
+// the context is canceled, or the startup timeout elapses.
+func waitTrapListener(ctx context.Context, listening <-chan bool, startErr <-chan error, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-listening:
+		return nil
+	case err := <-startErr:
+		if err != nil {
+			return fmt.Errorf("trap listener exited before ready: %w", err)
+		}
+		return fmt.Errorf("trap listener exited before ready")
+	case <-ctx.Done():
+		return fmt.Errorf("trap listener startup canceled: %w", ctx.Err())
+	case <-timer.C:
+		return fmt.Errorf("trap listener not ready after %s", timeout)
+	}
+}
+
 // App represents the main application structure that holds the HTTP router
 // and manages the application lifecycle, including dependency initialization
 // and server startup.
@@ -157,22 +180,31 @@ func (a *App) Start(ctx context.Context) error {
 		}
 
 		trapHandler := trap.NewHandler(trap.ActiveWebhook(), batcher, defaultUsecase)
+		allowedSources := trap.NewSourceAllowlist(cfg.TrapCfg.AllowedSourcePrefixes, reg.Hosts)
 		trapListener := trap.NewListener(trap.ListenerConfig{
-			Port:      cfg.TrapCfg.Port,
-			Community: cfg.TrapCfg.Community,
-			OnEvent:   trapHandler.HandleEvent,
+			Port:           cfg.TrapCfg.Port,
+			Community:      cfg.TrapCfg.Community,
+			AllowedSources: allowedSources,
+			OnEvent:        trapHandler.HandleEvent,
 		})
 
+		trapErrCh := make(chan error, 1)
 		go func() {
-			if err := trapListener.Start(); err != nil {
+			err := trapListener.Start()
+			trapErrCh <- err
+			if err != nil {
 				logger.Error("snmp trap listener failed", zap.Error(err))
 			}
 		}()
-		// Wait for listener to be ready.
-		<-trapListener.Listening()
-		logger.Info("snmp trap listener started", zap.Uint16("port", cfg.TrapCfg.Port))
-
-		defer func() { _ = trapListener.Close() }()
+		if err := waitTrapListener(ctx, trapListener.Listening(), trapErrCh, trapStartTimeout); err != nil {
+			logger.Error("snmp trap listener failed to start",
+				zap.Uint16("port", cfg.TrapCfg.Port),
+				zap.Error(err))
+			_ = trapListener.Close()
+		} else {
+			logger.Info("snmp trap listener started", zap.Uint16("port", cfg.TrapCfg.Port))
+			defer func() { _ = trapListener.Close() }()
+		}
 
 		// Start RX Power monitor if enabled.
 		if cfg.TrapCfg.PowerMonitor && webhookPossible {

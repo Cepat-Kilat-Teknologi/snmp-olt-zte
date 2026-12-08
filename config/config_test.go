@@ -625,3 +625,69 @@ func TestLoadConfig_ProductionRequiresAPIKey(t *testing.T) {
 		t.Fatalf("LoadConfig in development without key: %v", err)
 	}
 }
+
+func TestParseAllowedSources(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    []string
+		wantErr bool
+	}{
+		{name: "empty", raw: "", want: nil},
+		{name: "only separators", raw: " , , ", want: nil},
+		{name: "single ipv4", raw: "192.0.2.10", want: []string{"192.0.2.10/32"}},
+		{name: "cidr and ipv4 with spaces", raw: " 192.0.2.0/24 , 198.51.100.5 ", want: []string{"192.0.2.0/24", "198.51.100.5/32"}},
+		{name: "ipv6 ip and cidr", raw: "2001:db8::/32,2001:db8::1", want: []string{"2001:db8::/32", "2001:db8::1/128"}},
+		{name: "ipv4-mapped ipv6 normalized", raw: "::ffff:192.0.2.10,::ffff:192.0.2.0/120", want: []string{"192.0.2.10/32", "192.0.2.0/24"}},
+		{name: "bad ip", raw: "192.0.2.999", wantErr: true},
+		{name: "bad cidr", raw: "192.0.2.0/33", wantErr: true},
+		{name: "hostname rejected", raw: "olt.example.com", wantErr: true},
+		{name: "one bad entry fails all", raw: "192.0.2.10,not-an-ip", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseAllowedSources(tt.raw)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got nil", tt.raw)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tt.raw, err)
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("len(got) = %d, want %d (%v)", len(got), len(tt.want), got)
+			}
+			for i, p := range got {
+				if p.String() != tt.want[i] {
+					t.Errorf("prefix[%d] = %q, want %q", i, p.String(), tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestLoadConfig_TrapAllowedSources(t *testing.T) {
+	t.Setenv("SNMP_HOST", "192.0.2.1")
+	t.Setenv("SNMP_COMMUNITY", "public")
+	t.Setenv("TRAP_ALLOWED_SOURCES", "192.0.2.0/24,198.51.100.7")
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.TrapCfg.AllowedSources != "192.0.2.0/24,198.51.100.7" {
+		t.Errorf("AllowedSources = %q, want raw env value", cfg.TrapCfg.AllowedSources)
+	}
+	if len(cfg.TrapCfg.AllowedSourcePrefixes) != 2 {
+		t.Fatalf("len(AllowedSourcePrefixes) = %d, want 2", len(cfg.TrapCfg.AllowedSourcePrefixes))
+	}
+
+	t.Setenv("TRAP_ALLOWED_SOURCES", "192.0.2.0/33")
+	_, err = LoadConfig()
+	if err == nil || !strings.Contains(err.Error(), "TRAP_ALLOWED_SOURCES") {
+		t.Fatalf("LoadConfig error = %v, want TRAP_ALLOWED_SOURCES error", err)
+	}
+}

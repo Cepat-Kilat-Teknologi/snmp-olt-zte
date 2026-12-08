@@ -88,6 +88,16 @@ var (
 		},
 		[]string{"type"},
 	)
+
+	// SNMPTrapsDroppedTotal counts incoming SNMP traps dropped before processing,
+	// partitioned by reason (unauthorized_source, invalid_community, queue_full).
+	SNMPTrapsDroppedTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "snmp_traps_dropped_total",
+			Help: "Total number of dropped SNMP traps.",
+		},
+		[]string{"reason"},
+	)
 )
 
 func init() {
@@ -99,6 +109,7 @@ func init() {
 		SNMPOperationDuration,
 		CacheHitsTotal,
 		CacheMissesTotal,
+		SNMPTrapsDroppedTotal,
 	)
 }
 
@@ -186,4 +197,9 @@ func RecordCacheHit(cacheType string) {
 // RecordCacheMiss increments the cache miss counter for the given cache type.
 func RecordCacheMiss(cacheType string) {
 	CacheMissesTotal.WithLabelValues(cacheType).Inc()
+}
+
+// RecordTrapDropped increments the dropped trap counter for the given reason.
+func RecordTrapDropped(reason string) {
+	SNMPTrapsDroppedTotal.WithLabelValues(reason).Inc()
 }

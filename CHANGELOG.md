@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - `SNMP_MAX_REPETITIONS` above the 32-bit range now falls back to the default
   instead of wrapping around, which could yield 0 and hang GETBULK.
+- Incoming SNMP traps are now authenticated before processing. A trap is
+  accepted only when its source IP matches a registered OLT host (resolved with
+  DNS caching and updated on registry reconcile) or an IP/CIDR in
+  `TRAP_ALLOWED_SOURCES`, and its community matches `TRAP_COMMUNITY` in
+  constant time (an empty `TRAP_COMMUNITY` skips only the community check with
+  one startup warning). Invalid `TRAP_ALLOWED_SOURCES` entries fail startup.
+  Dropped traps increment `snmp_traps_dropped_total{reason=...}` and log a
+  warning without the community string.
 - Webhook logs no longer contain the webhook URL path. Telegram, Discord and
   Slack URLs carry the credential there, and it was logged on every successful
   send and every network error. Only the scheme and host are logged now.
@@ -32,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sentry release is now `snmp-olt-zte@<version>` instead of the bare version.
 
 ### Fixed
+- **SNMP trap receive loop no longer blocks on handler work, and bind failures
+  no longer hang startup.** Accepted traps are processed by a bounded worker
+  pool (overflow drops with `snmp_traps_dropped_total{reason="queue_full"}`),
+  `Close()` stops workers cleanly without leaking goroutines, and startup waits
+  on listener readiness, start error, context cancel, or a short timeout—logging
+  an error and continuing to serve HTTP if the trap listener fails to start.
 - **RX power alerts replaced queued offline alarms.** The power monitor reads a
   cached ONU list, so it could queue a power alert for an ONU that had just
   gone offline. That removed the offline alarm, and nothing was sent. A power

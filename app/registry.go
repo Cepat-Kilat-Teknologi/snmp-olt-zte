@@ -135,6 +135,28 @@ func (reg *OLTRegistry) Len() int {
 	return len(reg.entries)
 }
 
+// Hosts returns the sorted, deduplicated host strings of all currently
+// registered OLTs.
+func (reg *OLTRegistry) Hosts() []string {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	seen := make(map[string]struct{}, len(reg.entries))
+	hosts := make([]string, 0, len(reg.entries))
+	for _, e := range reg.entries {
+		h := strings.TrimSpace(e.OLT.Host)
+		if h == "" {
+			continue
+		}
+		if _, ok := seen[h]; ok {
+			continue
+		}
+		seen[h] = struct{}{}
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	return hosts
+}
+
 // Reconcile compares the current registry against newOLTs and performs the
 // minimum set of add/remove/update operations to converge. It is the core diff
 // engine called both at startup (from the initial config) and on every poll tick.

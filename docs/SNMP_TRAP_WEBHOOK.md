@@ -113,6 +113,26 @@ via SNMP before sending to eliminate false alarms.
 
 ## Key Features
 
+### Trap Authentication and Backpressure
+
+Incoming SNMP traps are accepted only when both checks pass:
+
+1. **Source IP check:** The UDP source address must match either a host of an
+   OLT currently registered in the runtime registry (updated automatically on
+   reconcile; hostnames are resolved with TTL caching) or an IP/CIDR listed in
+   `TRAP_ALLOWED_SOURCES`. IPv4 and IPv4-mapped IPv6 addresses are normalized
+   before comparison. An invalid entry in `TRAP_ALLOWED_SOURCES` fails startup.
+2. **Community check:** The trap packet's community string must match
+   `TRAP_COMMUNITY` (constant-time comparison). If `TRAP_COMMUNITY` is empty,
+   only the community check is skipped and one warning is logged at startup;
+   the source IP check is still enforced.
+
+Accepted traps are dispatched through a bounded worker pool so the UDP receive
+loop never blocks on SNMP verification or webhook delivery. Traps dropped due
+to authentication failure or a full worker queue increment
+`snmp_traps_dropped_total{reason="unauthorized_source|invalid_community|queue_full"}`
+and log a warning without the community string.
+
 ### Deduplication
 
 Each ONU appears only once per batch, keyed by `Board-PON-OnuID`.
@@ -198,7 +218,8 @@ Mandatory customer visit within 1x24 hours
 |----------|---------|-------------|
 | `TRAP_ENABLED` | `false` | Enable SNMP trap listener |
 | `TRAP_PORT` | `1620` | UDP port for trap listener |
-| `TRAP_COMMUNITY` | (from SNMP_COMMUNITY) | SNMP community for trap auth |
+| `TRAP_COMMUNITY` | (from SNMP_COMMUNITY) | SNMP community that incoming traps must match (empty skips community check with a startup warning) |
+| `TRAP_ALLOWED_SOURCES` | (empty) | Comma-separated extra CIDRs or IPs allowed to send traps in addition to registered OLT hosts (e.g. `192.0.2.0/24,198.51.100.10`); invalid entries fail startup |
 | `TRAP_WEBHOOK_URL` | (empty) | Webhook endpoint URL |
 | `TRAP_WEBHOOK_TYPE` | (auto-detect) | Override: `discord\|slack\|telegram\|generic` |
 | `TRAP_WEBHOOK_CHAT_ID` | (empty) | Telegram chat/group ID |
@@ -256,6 +277,10 @@ Configure OLT to send traps to the service:
 configure terminal
 snmp-server host <SERVICE_IP> version 2c <COMMUNITY> enable notifications target-addr-name trap-monitor udp-port 1620
 ```
+
+`<COMMUNITY>` must match `TRAP_COMMUNITY`. If traps arrive behind NAT from an
+address other than the registered OLT host, add the NAT source IP or CIDR to
+`TRAP_ALLOWED_SOURCES` (for example `192.0.2.0/24`).
 
 Verify:
 ```

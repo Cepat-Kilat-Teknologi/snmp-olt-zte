@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"sort"
 	"strconv"
@@ -55,32 +56,34 @@ type RedisConfig struct { // Define the RedisConfig struct for Redis settings
 // TrapConfig contains configuration parameters for the SNMP Trap listener
 // including webhook notification settings for ONU events.
 type TrapConfig struct {
-	Enabled              bool
-	Port                 uint16
-	Community            string
-	WebhookURL           string
-	WebhookType          string // TRAP_WEBHOOK_TYPE: discord|slack|telegram|generic (auto-detect if empty)
-	WebhookChatID        string // TRAP_WEBHOOK_CHAT_ID: required for Telegram
-	CriticalInterval     int    // TRAP_CRITICAL_INTERVAL: batch interval for CRITICAL events (seconds)
-	HighInterval         int    // TRAP_HIGH_INTERVAL: batch interval for HIGH events (seconds)
-	MediumInterval       int    // TRAP_MEDIUM_INTERVAL: batch interval for MEDIUM events (seconds)
-	LowInterval          int    // TRAP_LOW_INTERVAL: batch interval for LOW events (seconds)
-	CriticalRepeat       int    // TRAP_CRITICAL_REPEAT: repeat interval (minutes, 0 = no repeat)
-	HighRepeat           int    // TRAP_HIGH_REPEAT: repeat interval (minutes)
-	MediumRepeat         int    // TRAP_MEDIUM_REPEAT: repeat interval (minutes)
-	LowRepeat            int    // TRAP_LOW_REPEAT: repeat interval (minutes)
-	ActionCritical       string // TRAP_ACTION_CRITICAL: action text for critical severity
-	ActionHigh           string // TRAP_ACTION_HIGH: action text for high severity
-	ActionMedium         string // TRAP_ACTION_MEDIUM: action text for medium severity
-	ActionLow            string // TRAP_ACTION_LOW: action text for low severity
-	WebhookRetries       int
-	WebhookTimeout       int
-	PowerMonitor         bool    // POWER_MONITOR_ENABLED
-	PowerMonitorInterval int     // POWER_MONITOR_INTERVAL (seconds)
-	PowerMonitorCron     string  // POWER_MONITOR_CRON (cron expression, e.g. "0 8,12,15,17,0 * * *")
-	PowerMonitorTimezone string  // POWER_MONITOR_TIMEZONE (IANA timezone, e.g. "Asia/Jakarta")
-	RxPowerHighThreshold float64 // RX_POWER_HIGH_THRESHOLD (dBm, overload)
-	RxPowerLowThreshold  float64 // RX_POWER_LOW_THRESHOLD (dBm, weak signal)
+	Enabled               bool
+	Port                  uint16
+	Community             string
+	AllowedSources        string         // TRAP_ALLOWED_SOURCES: comma-separated CIDRs or IPs allowed to send traps
+	AllowedSourcePrefixes []netip.Prefix // parsed TRAP_ALLOWED_SOURCES prefixes
+	WebhookURL            string
+	WebhookType           string // TRAP_WEBHOOK_TYPE: discord|slack|telegram|generic (auto-detect if empty)
+	WebhookChatID         string // TRAP_WEBHOOK_CHAT_ID: required for Telegram
+	CriticalInterval      int    // TRAP_CRITICAL_INTERVAL: batch interval for CRITICAL events (seconds)
+	HighInterval          int    // TRAP_HIGH_INTERVAL: batch interval for HIGH events (seconds)
+	MediumInterval        int    // TRAP_MEDIUM_INTERVAL: batch interval for MEDIUM events (seconds)
+	LowInterval           int    // TRAP_LOW_INTERVAL: batch interval for LOW events (seconds)
+	CriticalRepeat        int    // TRAP_CRITICAL_REPEAT: repeat interval (minutes, 0 = no repeat)
+	HighRepeat            int    // TRAP_HIGH_REPEAT: repeat interval (minutes)
+	MediumRepeat          int    // TRAP_MEDIUM_REPEAT: repeat interval (minutes)
+	LowRepeat             int    // TRAP_LOW_REPEAT: repeat interval (minutes)
+	ActionCritical        string // TRAP_ACTION_CRITICAL: action text for critical severity
+	ActionHigh            string // TRAP_ACTION_HIGH: action text for high severity
+	ActionMedium          string // TRAP_ACTION_MEDIUM: action text for medium severity
+	ActionLow             string // TRAP_ACTION_LOW: action text for low severity
+	WebhookRetries        int
+	WebhookTimeout        int
+	PowerMonitor          bool    // POWER_MONITOR_ENABLED
+	PowerMonitorInterval  int     // POWER_MONITOR_INTERVAL (seconds)
+	PowerMonitorCron      string  // POWER_MONITOR_CRON (cron expression, e.g. "0 8,12,15,17,0 * * *")
+	PowerMonitorTimezone  string  // POWER_MONITOR_TIMEZONE (IANA timezone, e.g. "Asia/Jakarta")
+	RxPowerHighThreshold  float64 // RX_POWER_HIGH_THRESHOLD (dBm, overload)
+	RxPowerLowThreshold   float64 // RX_POWER_LOW_THRESHOLD (dBm, weak signal)
 }
 
 // CacheConfig contains TTL configuration for Redis cache
@@ -270,6 +273,7 @@ func LoadConfig() (*Config, error) {
 		Enabled:              getEnv("TRAP_ENABLED", "false") == "true",
 		Port:                 getEnvAsUint16("TRAP_PORT", 1620),
 		Community:            getEnv("TRAP_COMMUNITY", cfg.SnmpCfg.Community),
+		AllowedSources:       getEnv("TRAP_ALLOWED_SOURCES", ""),
 		WebhookURL:           getEnv("TRAP_WEBHOOK_URL", ""),
 		WebhookType:          getEnv("TRAP_WEBHOOK_TYPE", ""),
 		WebhookChatID:        getEnv("TRAP_WEBHOOK_CHAT_ID", ""),
@@ -294,6 +298,12 @@ func LoadConfig() (*Config, error) {
 		RxPowerHighThreshold: getEnvAsFloat64("RX_POWER_HIGH_THRESHOLD", -8.0),
 		RxPowerLowThreshold:  getEnvAsFloat64("RX_POWER_LOW_THRESHOLD", -25.0),
 	}
+
+	allowedTrapSources, err := ParseAllowedSources(cfg.TrapCfg.AllowedSources)
+	if err != nil {
+		return nil, fmt.Errorf("TRAP_ALLOWED_SOURCES: %w", err)
+	}
+	cfg.TrapCfg.AllowedSourcePrefixes = allowedTrapSources
 
 	// Cache TTL Configuration from environment
 	cfg.CacheCfg = CacheConfig{
@@ -452,4 +462,35 @@ func (c *Config) ValidateConfig() error {
 		}
 	}
 	return nil // Return nil if all validations pass
+}
+
+// ParseAllowedSources parses a comma-separated list of IP addresses and CIDRs.
+// Empty entries are ignored. IPv4-mapped IPv6 addresses and /96..128 prefixes
+// are normalized to IPv4 so comparisons match both IPv4 and IPv4-mapped forms.
+func ParseAllowedSources(raw string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			p, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return nil, fmt.Errorf("invalid entry %q: %w", entry, err)
+			}
+			if p.Addr().Is4In6() && p.Bits() >= 96 {
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			prefixes = append(prefixes, p.Masked())
+			continue
+		}
+		a, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid entry %q: %w", entry, err)
+		}
+		a = a.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(a, a.BitLen()))
+	}
+	return prefixes, nil
 }

@@ -103,6 +103,7 @@ func TestHandler_ServesMetrics(t *testing.T) {
 	// Ensure all metric families have at least one series so they appear in the output.
 	RecordCacheHit("test-served")
 	RecordCacheMiss("test-served")
+	RecordTrapDropped("invalid_community")
 	var noErr error
 	RecordSNMPOperation("get", time.Now(), &noErr)
 
@@ -125,6 +126,7 @@ func TestHandler_ServesMetrics(t *testing.T) {
 		"snmp_operations_total",
 		"snmp_cache_hits_total",
 		"snmp_cache_misses_total",
+		"snmp_traps_dropped_total",
 	} {
 		assert.True(t, strings.Contains(out, name), "metrics output should contain %s", name)
 	}
@@ -175,5 +177,12 @@ func TestRecordCacheMiss(t *testing.T) {
 	before := testutil.ToFloat64(CacheMissesTotal.WithLabelValues("onu-info"))
 	RecordCacheMiss("onu-info")
 	after := testutil.ToFloat64(CacheMissesTotal.WithLabelValues("onu-info"))
+	assert.Equal(t, before+1, after)
+}
+
+func TestRecordTrapDropped(t *testing.T) {
+	before := testutil.ToFloat64(SNMPTrapsDroppedTotal.WithLabelValues("unauthorized_source"))
+	RecordTrapDropped("unauthorized_source")
+	after := testutil.ToFloat64(SNMPTrapsDroppedTotal.WithLabelValues("unauthorized_source"))
 	assert.Equal(t, before+1, after)
 }
