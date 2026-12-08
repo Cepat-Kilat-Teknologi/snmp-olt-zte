@@ -63,6 +63,27 @@ func onuKey(event model.TrapEvent) string {
 	return fmt.Sprintf("%d-%d-%d", event.Board, event.PON, event.OnuID)
 }
 
+// addLocked inserts event into the queue for sev, removing key from all other
+// severity queues, and returns the new queue size. The caller must hold b.mu.
+func (b *Batcher) addLocked(sev Severity, key string, event model.TrapEvent) int {
+	for s := range b.groups {
+		if s != sev {
+			delete(b.groups[s], key)
+		}
+	}
+	if b.groups[sev] == nil {
+		b.groups[sev] = make(map[string]*batcherEntry)
+	}
+	if existing, ok := b.groups[sev][key]; ok {
+		// A new entry lets a running flush see that the event is newer than
+		// the one it checked.
+		b.groups[sev][key] = &batcherEntry{event: event, lastNotified: existing.lastNotified}
+	} else {
+		b.groups[sev][key] = &batcherEntry{event: event}
+	}
+	return len(b.groups[sev])
+}
+
 // Add queues an event for batched sending, deduplicating by board/pon/onu.
 // An ONU can only exist in one severity queue — adding removes from others.
 // The exception is an RX power alert: it never replaces a queued status alarm,
@@ -79,22 +100,7 @@ func (b *Batcher) Add(event model.TrapEvent) {
 			zap.String("onu_key", key))
 		return
 	}
-	for s := range b.groups {
-		if s != sev {
-			delete(b.groups[s], key)
-		}
-	}
-	if b.groups[sev] == nil {
-		b.groups[sev] = make(map[string]*batcherEntry)
-	}
-	if existing, ok := b.groups[sev][key]; ok {
-		// A new entry lets a running flush see that the event is newer than
-		// the one it checked.
-		b.groups[sev][key] = &batcherEntry{event: event, lastNotified: existing.lastNotified}
-	} else {
-		b.groups[sev][key] = &batcherEntry{event: event}
-	}
-	count := len(b.groups[sev])
+	count := b.addLocked(sev, key, event)
 	b.mu.Unlock()
 
 	logger.Debug("batcher_event_queued",
@@ -121,14 +127,22 @@ func (b *Batcher) hasStatusAlarm(key string) bool {
 // the CRITICAL queue as "Offline" and is sent only after a flush confirms an
 // abnormal status. An alarm already queued for the ONU is left as it is.
 func (b *Batcher) AddUnverified(event model.TrapEvent) {
+	key := onuKey(event)
+	event.EventType = "Offline"
+
 	b.mu.Lock()
-	queued := b.hasStatusAlarm(onuKey(event))
-	b.mu.Unlock()
-	if queued || b.intervals[SeverityCritical] <= 0 {
+	if b.hasStatusAlarm(key) || b.intervals[SeverityCritical] <= 0 {
+		b.mu.Unlock()
 		return
 	}
-	event.EventType = "Offline"
-	b.Add(event)
+	count := b.addLocked(SeverityCritical, key, event)
+	b.mu.Unlock()
+
+	logger.Debug("batcher_event_queued",
+		zap.String("event_type", event.EventType),
+		zap.String("severity", severityLabel(SeverityCritical)),
+		zap.String("onu_key", key),
+		zap.Int("queue_size", count))
 }
 
 // canRetryVerification reports whether a failed status check may succeed later.

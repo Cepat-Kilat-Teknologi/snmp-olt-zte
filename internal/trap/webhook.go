@@ -2,6 +2,7 @@ package trap
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/metrics"
 	"go.uber.org/zap"
 )
 
@@ -54,11 +56,21 @@ func (w *WebhookClient) Send(event model.TrapEvent) {
 	_ = w.sendPayload(payload) // already logged
 }
 
+// SendOnce dispatches a single trap event attempt bounded by ctx without retrying.
+// Used by interactive HTTP handlers that must finish within the server WriteTimeout.
+func (w *WebhookClient) SendOnce(ctx context.Context, event model.TrapEvent) error {
+	payload, err := w.formatter.Format(event)
+	if err != nil {
+		logger.Error("webhook_format_failed", zap.Error(err))
+		return fmt.Errorf("format webhook payload: %w", err)
+	}
+
+	return w.postOnce(ctx, payload, 0)
+}
+
 // sendPayload sends raw payload bytes to the webhook URL with retry. It returns
 // the last error when no attempt got a 2xx response.
 func (w *WebhookClient) sendPayload(payload []byte) error {
-	contentType := w.formatter.ContentType()
-
 	var lastErr error
 	for attempt := 0; attempt <= w.maxRetries; attempt++ {
 		if attempt > 0 {
@@ -69,31 +81,14 @@ func (w *WebhookClient) sendPayload(payload []byte) error {
 			time.Sleep(backoff)
 		}
 
-		resp, err := w.client.Post(w.url, contentType, bytes.NewReader(payload))
-		if err != nil {
-			lastErr = withoutURL(err)
-			logger.Error("webhook_request_failed",
-				zap.Error(lastErr),
-				zap.Int("attempt", attempt))
-			continue
-		}
-		_ = resp.Body.Close()
-
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			logger.Info("webhook_sent_successfully",
-				zap.String("url", redactURL(w.url)),
-				zap.Int("status", resp.StatusCode),
-				zap.Int("payload_bytes", len(payload)))
+		err := w.postOnce(context.Background(), payload, attempt)
+		if err == nil {
 			return nil
 		}
-
-		lastErr = fmt.Errorf("webhook returned status %d", resp.StatusCode)
-		if isRejection(resp.StatusCode) {
-			lastErr = fmt.Errorf("%w: status %d", errWebhookRejected, resp.StatusCode)
+		lastErr = err
+		if errors.Is(err, errWebhookRejected) {
+			return lastErr
 		}
-		logger.Error("webhook_non_2xx_status",
-			zap.Int("status", resp.StatusCode),
-			zap.Int("attempt", attempt))
 	}
 
 	logger.Error("webhook_failed_after_all_retries",
@@ -101,6 +96,51 @@ func (w *WebhookClient) sendPayload(payload []byte) error {
 		zap.String("url", redactURL(w.url)),
 		zap.Int("retries", w.maxRetries))
 	return lastErr
+}
+
+// postOnce sends a single HTTP POST attempt bounded by ctx.
+func (w *WebhookClient) postOnce(ctx context.Context, payload []byte, attempt int) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(payload))
+	if err != nil {
+		cleanErr := withoutURL(err)
+		logger.Error("webhook_request_failed",
+			zap.Error(cleanErr),
+			zap.Int("attempt", attempt))
+		return cleanErr
+	}
+	req.Header.Set("Content-Type", w.formatter.ContentType())
+
+	resp, err := w.client.Do(req)
+	if err != nil {
+		cleanErr := withoutURL(err)
+		logger.Error("webhook_request_failed",
+			zap.Error(cleanErr),
+			zap.Int("attempt", attempt))
+		return cleanErr
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		logger.Info("webhook_sent_successfully",
+			zap.String("url", redactURL(w.url)),
+			zap.Int("status", resp.StatusCode),
+			zap.Int("payload_bytes", len(payload)))
+		return nil
+	}
+
+	if isRejection(resp.StatusCode) {
+		metrics.RecordWebhookRejected(resp.StatusCode)
+		logger.Error("webhook_request_rejected",
+			zap.String("url", redactURL(w.url)),
+			zap.Int("status", resp.StatusCode),
+			zap.Int("attempt", attempt))
+		return fmt.Errorf("%w: status %d", errWebhookRejected, resp.StatusCode)
+	}
+
+	logger.Error("webhook_non_2xx_status",
+		zap.Int("status", resp.StatusCode),
+		zap.Int("attempt", attempt))
+	return fmt.Errorf("webhook returned status %d", resp.StatusCode)
 }
 
 // isRejection reports whether status is a 4xx that is not worth retrying later.

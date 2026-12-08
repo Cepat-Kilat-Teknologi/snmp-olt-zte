@@ -3,11 +3,18 @@ package graceful
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestShutdown_ContextCancellation(t *testing.T) {
@@ -269,4 +276,145 @@ func TestShutdown_MultipleShutdownMethods(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestShutdownTimeout(t *testing.T) {
+	tests := []struct {
+		name     string
+		env      string
+		want     time.Duration
+		wantWarn bool
+	}{
+		{name: "unset uses default", env: "", want: 90 * time.Second},
+		{name: "valid seconds", env: "25s", want: 25 * time.Second},
+		{name: "valid milliseconds", env: "150ms", want: 150 * time.Millisecond},
+		{name: "invalid duration warns", env: "not-a-duration", want: 90 * time.Second, wantWarn: true},
+		{name: "zero warns", env: "0", want: 90 * time.Second, wantWarn: true},
+		{name: "zero seconds warns", env: "0s", want: 90 * time.Second, wantWarn: true},
+		{name: "negative warns", env: "-5s", want: 90 * time.Second, wantWarn: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			core, logs := observer.New(zap.WarnLevel)
+			defer logger.SetForTest(zap.New(core))()
+
+			t.Setenv("SHUTDOWN_TIMEOUT", tt.env)
+			if got := shutdownTimeout(); got != tt.want {
+				t.Errorf("shutdownTimeout() = %v, want %v", got, tt.want)
+			}
+			if tt.wantWarn && logs.Len() == 0 {
+				t.Errorf("expected a warning log for SHUTDOWN_TIMEOUT=%q", tt.env)
+			}
+			if !tt.wantWarn && logs.Len() != 0 {
+				t.Errorf("unexpected warning logs for SHUTDOWN_TIMEOUT=%q: %v", tt.env, logs.All())
+			}
+		})
+	}
+}
+
+func TestShutdown_HonorsShutdownTimeoutAndLogsWithZap(t *testing.T) {
+	t.Run("context canceled", func(t *testing.T) {
+		testShutdownTimeout(t, func(cancel context.CancelFunc) { cancel() })
+	})
+	t.Run("signal received", func(t *testing.T) {
+		// Keeps SIGTERM from ending the test binary on any ordering.
+		guard := make(chan os.Signal, 1)
+		signal.Notify(guard, syscall.SIGTERM)
+		defer signal.Stop(guard)
+
+		testShutdownTimeout(t, func(context.CancelFunc) {
+			if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+				t.Fatalf("send SIGTERM: %v", err)
+			}
+		})
+	})
+}
+
+func testShutdownTimeout(t *testing.T, trigger func(context.CancelFunc)) {
+	t.Helper()
+	core, logs := observer.New(zap.InfoLevel)
+	defer logger.SetForTest(zap.New(core))()
+
+	t.Setenv("USE_TLS", "")
+	t.Setenv("SHUTDOWN_TIMEOUT", "50ms")
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	inHandler := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/block", func(w http.ResponseWriter, _ *http.Request) {
+		close(inHandler)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	})
+
+	server := &http.Server{
+		Addr:    addr,
+		Handler: mux,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errChan := make(chan error, 1)
+	go func() {
+		errChan <- Shutdown(ctx, server)
+	}()
+
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		deadline := time.Now().Add(2 * time.Second)
+		client := &http.Client{Timeout: 2 * time.Second}
+		for time.Now().Before(deadline) {
+			resp, reqErr := client.Get("http://" + addr + "/block")
+			if reqErr == nil {
+				_ = resp.Body.Close()
+				return
+			}
+			select {
+			case <-inHandler:
+				return
+			default:
+				runtime.Gosched()
+			}
+		}
+	}()
+
+	select {
+	case <-inHandler:
+	case <-time.After(2 * time.Second):
+		t.Fatal("request never reached blocking handler")
+	}
+
+	trigger(cancel)
+
+	select {
+	case err := <-errChan:
+		if err != nil {
+			t.Errorf("expected nil error from Shutdown, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown ignored SHUTDOWN_TIMEOUT and did not return in time")
+	}
+
+	if logs.FilterMessage("starting HTTP server").Len() == 0 {
+		t.Error("expected zap log entry for HTTP server startup")
+	}
+	if logs.FilterMessage("graceful shutdown failed").Len() == 0 {
+		t.Error("expected zap warning log when shutdown timeout expires")
+	}
+
+	// Ensure the in-flight client goroutine finishes before the test exits.
+	_ = server.Close()
+	<-reqDone
 }

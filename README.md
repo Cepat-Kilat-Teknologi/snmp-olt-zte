@@ -108,7 +108,8 @@ A slot not in `OLT_BOARDS`, or a `pon_id` beyond that card's count
 > Tip: to find a C300's GPON slots, walk `ifName` and look for `gpon_<shelf>/<slot>/<port>`
 > entries: the `<slot>` values are your `OLT_BOARDS`.
 
-**OLT clock & SNMP tuning** (see [`.env.example`](.env.example) for the full list):
+**Server, OLT clock & SNMP tuning** (see [`.env.example`](.env.example) for the full list):
+- `SHUTDOWN_TIMEOUT` (default `90s`): Go duration to wait for in-flight HTTP requests during graceful shutdown (matches the 90s request timeout; invalid or non-positive values fall back to `90s` with a warning).
 - `OLT_TIMEZONE` (default `Asia/Jakarta`): IANA timezone of the OLT device clock, used to parse `last_online` timestamps when computing ONU `uptime` (invalid values fall back to fixed WIB `+07:00`).
 - `SNMP_MAX_CONCURRENT` (default `5`), `SNMP_TIMEOUT_SECONDS` (default `5`), `SNMP_RETRIES` (default `2`), `SNMP_MAX_REPETITIONS` (default `20`; values `<= 0` or non-numeric fall back to `20`).
 

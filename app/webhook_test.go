@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -216,4 +217,164 @@ func TestWebhookRefresher_HotReloadAndSteadyState(t *testing.T) {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
+}
+
+func TestWebhookHandlers_SingleAttemptAndBoundedTimeout(t *testing.T) {
+	handlers := map[string]struct {
+		path    string
+		handler http.HandlerFunc
+	}{
+		"test":   {path: "/api/v1/webhook/test", handler: webhookTestHandler},
+		"notify": {path: "/api/v1/webhook/notify", handler: webhookNotifyHandler},
+	}
+
+	for name, h := range handlers {
+		t.Run(name+"/no retry on 500", func(t *testing.T) {
+			var attempts atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				attempts.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer target.Close()
+
+			t.Setenv("REGISTRY_URL", "")
+			setWhEnv(trap.WebhookSettings{URL: target.URL, Type: "generic", Enabled: true, Retries: 5, Timeout: 10})
+
+			req := httptest.NewRequest(http.MethodPost, h.path, nil)
+			rr := httptest.NewRecorder()
+			h.handler(rr, req)
+
+			if rr.Code != http.StatusBadGateway {
+				t.Fatalf("status = %d, want 502; body=%s", rr.Code, rr.Body.String())
+			}
+			if got := attempts.Load(); got != 1 {
+				t.Fatalf("handler made %d attempts, want 1", got)
+			}
+		})
+
+		t.Run(name+"/bounded by handler timeout", func(t *testing.T) {
+			var attempts atomic.Int32
+			release := make(chan struct{})
+			target := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			}))
+			defer target.Close()
+			defer close(release)
+
+			origTimeout := getWebhookHandlerTimeout()
+			setWebhookHandlerTimeout(50 * time.Millisecond)
+			defer setWebhookHandlerTimeout(origTimeout)
+
+			t.Setenv("REGISTRY_URL", "")
+			setWhEnv(trap.WebhookSettings{URL: target.URL, Type: "generic", Enabled: true, Retries: 5, Timeout: 60})
+
+			done := make(chan int, 1)
+			go func() {
+				req := httptest.NewRequest(http.MethodPost, h.path, nil)
+				rr := httptest.NewRecorder()
+				h.handler(rr, req)
+				done <- rr.Code
+			}()
+
+			select {
+			case code := <-done:
+				if code != http.StatusBadGateway {
+					t.Fatalf("status = %d, want 502", code)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("handler did not finish within bounded timeout")
+			}
+			if got := attempts.Load(); got != 1 {
+				t.Fatalf("handler made %d attempts, want 1", got)
+			}
+		})
+	}
+}
+
+func TestWebhookHandlers_JSONValidation(t *testing.T) {
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	t.Setenv("REGISTRY_URL", "")
+	setWhEnv(trap.WebhookSettings{URL: target.URL, Type: "generic", Enabled: true, Retries: 1, Timeout: 2})
+
+	invalidBodies := map[string]string{
+		"malformed":  "{invalid",
+		"wrong_type": `{"name": 123}`,
+		"trailing":   `{"name":"ok"} trailing`,
+	}
+
+	for name, body := range invalidBodies {
+		t.Run("notify/"+name, func(t *testing.T) {
+			before := hits.Load()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/webhook/notify", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			webhookNotifyHandler(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("notify invalid JSON (%s): status = %d, want 400", name, rr.Code)
+			}
+			if hits.Load() != before {
+				t.Fatalf("webhook target was called on invalid JSON")
+			}
+		})
+	}
+
+	for name, body := range map[string]string{
+		"malformed": "{invalid",
+		"trailing":  `{} trailing`,
+	} {
+		t.Run("test/"+name, func(t *testing.T) {
+			before := hits.Load()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/webhook/test", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			webhookTestHandler(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("test invalid JSON (%s): status = %d, want 400", name, rr.Code)
+			}
+			if hits.Load() != before {
+				t.Fatalf("webhook target was called on invalid JSON")
+			}
+		})
+	}
+
+	for name, body := range map[string]string{
+		"empty":        "",
+		"whitespace":   "   ",
+		"empty_object": "{}",
+	} {
+		t.Run("notify/valid_"+name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/webhook/notify", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			webhookNotifyHandler(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("notify valid (%s): status = %d, want 200; body=%s", name, rr.Code, rr.Body.String())
+			}
+		})
+
+		t.Run("test/valid_"+name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/webhook/test", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			webhookTestHandler(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("test valid (%s): status = %d, want 200; body=%s", name, rr.Code, rr.Body.String())
+			}
+		})
+	}
+
+	t.Run("nil_body", func(t *testing.T) {
+		req := &http.Request{Method: http.MethodPost}
+		rr := httptest.NewRecorder()
+		webhookNotifyHandler(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("notify nil body: status = %d, want 200", rr.Code)
+		}
+	})
 }
