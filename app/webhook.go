@@ -19,7 +19,7 @@ import (
 // goroutine reads while initWebhook / tests write them.
 var whMu sync.RWMutex
 
-// Env (TRAP_WEBHOOK_*) fallback, captured at startup. device-registry
+// Env (TRAP_WEBHOOK_*) fallback, captured at startup. The OLT registry
 // (REGISTRY_URL) is authoritative when set and is read directly from the
 // environment on each resolve, so the webhook config + test work even when the
 // SNMP trap listener itself is disabled.
@@ -57,7 +57,7 @@ func webhookSource() string {
 
 // initWebhook installs the initial webhook client for all trap consumers and,
 // when REGISTRY_URL is set, starts a background refresher so edits in the UI
-// (device-registry) apply live without a snmp-olt-zte restart.
+// (OLT registry) apply live without a snmp-olt-zte restart.
 func initWebhook(env trap.WebhookSettings) {
 	setWhEnv(env)
 

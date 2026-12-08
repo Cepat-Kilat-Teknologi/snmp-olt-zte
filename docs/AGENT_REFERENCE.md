@@ -33,19 +33,13 @@ pkg/
 
 ## Framework notes
 
-**chi v5** (this repo + genieacs-relay); **Fiber v2** (freeradius-api, write-olt-zte).
-The adapter standard mandates JSON format + HTTP contract + logging schema, not the framework.
-Migration chi↔Fiber is a significant refactor with little upside, SNMP/SSH dominate all adapter workloads.
-
-Fiber→chi porting: `fiber.Ctx` → `http.ResponseWriter + *http.Request`,
-`c.Locals("request_id")` → `reqctx.RequestIDFromContext(r.Context())`,
-`c.IP()` → `middleware/audit.go` `clientIP` helper (forwarding headers only from `RATE_LIMIT_TRUSTED_PROXIES`).
-Both chi adapters use the **leaf-package `reqctx` pattern** to avoid
-the utils ↔ middleware ↔ logger import cycle.
+**chi v5**. `internal/reqctx` is a **leaf package** that avoids the
+utils, middleware and logger import cycle. The client IP comes from
+`middleware/audit.go` `clientIP`.
 
 ## Key Patterns
 
-### Response Format (aligned to `isp-adapter-standard`)
+### Response Format
 
 - **Success**: `{"code":200, "status":"success", "data":..., "meta":{...}}`
 - **Error**: `{"code":400, "status":"Bad Request", "error_code":"VALIDATION_ERROR", "data":..., "request_id":"..."}`
@@ -53,7 +47,7 @@ the utils ↔ middleware ↔ logger import cycle.
 
 `utils.HandleError(w, r, err)` is the single entry point. It inspects the error (via `errors.As` on `*apperrors.AppError`) and writes the appropriate status code, error code, and data payload, with `request_id` auto-extracted from the request context.
 
-### Logging (aligned to `isp-logging-standard`)
+### Logging
 
 - **Library**: `go.uber.org/zap` via `pkg/logger` (zerolog removed in v2.2.0)
 - **Base fields**: `service`, `version` (always attached)
@@ -118,7 +112,7 @@ Loaded from `.env` via godotenv. Key variables:
 
 - `APP_ENV`: `development` / `production` / `staging` (controls zap encoder)
 - `SERVER_PORT`: HTTP listen port (default 8081)
-- `API_KEY`: optional single key; when set, all `/api/v1/*` endpoints require `X-API-Key` header. Required in production (`APP_ENV=production`) when `API_USERS` is not set (ADR-018)
+- `API_KEY`: optional single key; when set, all `/api/v1/*` endpoints require `X-API-Key` header. Required in production (`APP_ENV=production`) when `API_USERS` is not set
 - `API_USERS`, optional **per-tenant** access control (JSON array of `{user_id, api_key, role}`), keyed by `api_key`. Overrides the single `API_KEY`. Each `X-API-Key` resolves to a `user_id`+role; an OLT (which carries its own `user_id` in `OLTS`) is visible only to its owner, a cross-tenant request returns **404** (not 403, to avoid enumeration). `role:"admin"` sees all OLTs; an OLT with `user_id` 0/unset is admin-only. Registry in `config/users.go` (`buildUserRegistry`); enforced by `middleware.Authenticator` (key→`reqctx.Principal`) + `middleware.RequireOLTOwner` (per-OLT 404). JSON-only for now (no file variant yet).
 - `RATE_LIMIT_TRUSTED_PROXIES` (default empty): comma-separated CIDRs or IPs whose `X-Forwarded-For` / `X-Real-IP` the audit log honors for its `ip` field. Empty = TCP peer only, so a caller cannot write its own audit IP. The XFF chain is walked right to left to the first untrusted hop; `X-Real-IP` only when XFF is absent. A malformed value fails startup. Production: cluster pod CIDR. Same name as in the other adapters, although this service's rate limiter is global and does not key on the client IP
 - `SNMP_HOST`, `SNMP_PORT`, `SNMP_COMMUNITY`: OLT connection

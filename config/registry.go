@@ -9,8 +9,8 @@ import (
 )
 
 // defaultRegistryStartupTimeout bounds how long fetchRegistryOLTSWithRetry waits
-// for device-registry to become reachable at startup. During a cold cluster start
-// the snmp service frequently boots before device-registry is Ready; without a
+// for the OLT registry to become reachable at startup. During a cold cluster start
+// the snmp service frequently boots before the OLT registry is Ready; without a
 // retry it would crash (CrashLoopBackOff inflates restart counts and looks like an
 // outage). We do NOT fall back to static config on failure — snmp-olt-zte builds
 // per-OLT SNMP pools once at startup with no runtime registry refresher, so a
@@ -62,7 +62,7 @@ func fetchRegistryOLTSWithRetry(baseURL, apiKey string) (string, error) {
 		// Stop if the next sleep would overrun the window (also covers the
 		// disable-retry case where the window is already in the past).
 		if !registryNow().Add(backoff).Before(deadline) {
-			return "", fmt.Errorf("device-registry unreachable, gave up after startup window: %w", lastErr)
+			return "", fmt.Errorf("OLT registry unreachable, gave up after startup window: %w", lastErr)
 		}
 		registrySleep(backoff)
 		if backoff < maxBackoff {
@@ -73,10 +73,10 @@ func fetchRegistryOLTSWithRetry(baseURL, apiKey string) (string, error) {
 	}
 }
 
-// FetchRegistryOLTS GETs the SNMP-scoped OLT view from device-registry
+// FetchRegistryOLTS GETs the SNMP-scoped OLT view from the OLT registry
 // (/v1/registry/snmp) and returns it as an OLTS JSON array string, ready for
 // BuildOLTRegistry. The view shape matches oltJSON exactly. An empty inventory
-// returns "" so the caller falls back to legacy mode. This makes device-registry
+// returns "" so the caller falls back to legacy mode. This makes the OLT registry
 // the single source of truth — no OLTS_FILE to edit when adding an OLT.
 func FetchRegistryOLTS(baseURL, apiKey string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -95,7 +95,7 @@ func FetchRegistryOLTS(baseURL, apiKey string) (string, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("device-registry returned %d", resp.StatusCode)
+		return "", fmt.Errorf("OLT registry returned %d", resp.StatusCode)
 	}
 
 	var env struct {
@@ -114,7 +114,7 @@ func FetchRegistryOLTS(baseURL, apiKey string) (string, error) {
 	return string(b), nil
 }
 
-// WebhookRemote is the trap-notification webhook config stored in device-registry
+// WebhookRemote is the trap-notification webhook config stored in the OLT registry
 // (GET /v1/webhook). snmp-olt-zte reads it live so notification settings can be edited
 // in the UI without a restart.
 type WebhookRemote struct {
@@ -126,7 +126,7 @@ type WebhookRemote struct {
 	Timeout int    `json:"timeout"`
 }
 
-// FetchRegistryOLTConfigs fetches OLTs from device-registry and parses them into
+// FetchRegistryOLTConfigs fetches OLTs from the OLT registry and parses them into
 // ready-to-use OLTRuntimeConfig entries. It is the single call the runtime poller
 // needs: fetch JSON → parse → validate → return typed configs. Returns nil (not an
 // error) when the registry is empty, so the caller can distinguish "no OLTs" from
@@ -146,7 +146,7 @@ func FetchRegistryOLTConfigs(baseURL, apiKey string) ([]OLTRuntimeConfig, error)
 	return olts, nil
 }
 
-// FetchWebhookConfig GETs the global webhook config from device-registry.
+// FetchWebhookConfig GETs the global webhook config from the OLT registry.
 func FetchWebhookConfig(baseURL, apiKey string) (WebhookRemote, error) {
 	var out WebhookRemote
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -165,7 +165,7 @@ func FetchWebhookConfig(baseURL, apiKey string) (WebhookRemote, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("device-registry returned %d", resp.StatusCode)
+		return out, fmt.Errorf("OLT registry returned %d", resp.StatusCode)
 	}
 	var env struct {
 		Data WebhookRemote `json:"data"`

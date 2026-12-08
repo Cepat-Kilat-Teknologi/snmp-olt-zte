@@ -20,7 +20,7 @@ import (
 // poolSnmpRepo emulates the closed-pool semantics of the real snmpRepository:
 // once Close has been called every operation fails with "SNMP pool closed".
 // The first BulkWalk blocks until release is closed, standing in for a slow
-// walk that is still in flight when the device-registry poller rebuilds the OLT.
+// walk that is still in flight when the OLT registry poller rebuilds the OLT.
 type poolSnmpRepo struct {
 	started     chan struct{}
 	release     chan struct{}
@@ -115,7 +115,7 @@ func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
 }
 
 // Regression: at startup the cache pre-warm ran against the OLT entry built
-// from the initial config. When the first device-registry poll rebuilt that
+// from the initial config. When the first OLT registry poll rebuilt that
 // OLT, Reconcile closed the old SNMP pool while the pre-warm was still
 // iterating, so every remaining board/PON failed with "SNMP pool closed"
 // (get_onu_information_failed bursts in the first minute after pod start).

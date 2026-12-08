@@ -17,7 +17,7 @@ a service restart.
 
 ```
                      +----------------------+
-                     |   device-registry    |
+                     |     OLT registry     |
                      |  GET /v1/registry/   |
                      |        snmp          |
                      +----------+-----------+
@@ -52,7 +52,7 @@ a service restart.
 - OLTs still parsed at startup (same precedence), but stored in `*OLTRegistry`
 - `Reconcile()` diff engine adds/removes/updates OLTs with minimal disruption
 - Routes use chi `{olt_id}` URL param, resolved at request time from live registry
-- `StartPoller()` goroutine fetches from device-registry every 30s and calls `Reconcile()`
+- `StartPoller()` goroutine fetches from the OLT registry every 30s and calls `Reconcile()`
 - New OLTs serve requests within one poll interval; removed OLTs 404 immediately
 
 ---
@@ -63,7 +63,7 @@ a service restart.
 |:--------:|------|---------|:------:|-------------|
 | 1 (highest) | Inline JSON | `OLTS` | No | JSON array of OLT configs directly in env |
 | 2 | File | `OLTS_FILE` | No | Path to a JSON file containing the OLT array |
-| 3 | Registry | `REGISTRY_URL` | **Yes** | Fetch from device-registry at startup + poll every N seconds |
+| 3 | Registry | `REGISTRY_URL` | **Yes** | Fetch from the OLT registry at startup + poll every N seconds |
 | 4 (lowest) | Legacy | `SNMP_HOST` / `SNMP_PORT` / `SNMP_COMMUNITY` | No | Single-OLT fallback from original codebase |
 
 **Precedence rule (config/config.go lines 343-361):**
@@ -71,7 +71,7 @@ a service restart.
 ```
 if OLTS is set        -> use it (inline JSON)
 else if OLTS_FILE     -> read file, use its content
-else if REGISTRY_URL  -> fetch from device-registry (with retry)
+else if REGISTRY_URL  -> fetch from the OLT registry (with retry)
 else                  -> build single OLT from SNMP_HOST/PORT/COMMUNITY
 ```
 
@@ -96,7 +96,7 @@ and the registry takes over for ongoing management.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `REGISTRY_POLL_INTERVAL` | `30s` | Go duration string. How often to poll device-registry. Set to `0` to disable polling entirely (registry mode becomes fetch-once-at-startup). |
+| `REGISTRY_POLL_INTERVAL` | `30s` | Go duration string. How often to poll the OLT registry. Set to `0` to disable polling entirely (registry mode becomes fetch-once-at-startup). |
 
 No existing environment variables were changed or removed.
 
@@ -191,7 +191,7 @@ type OLTRegistry struct {
 | `Reconcile(newOLTs)` | Core diff engine: add/remove/update with minimal disruption |
 | `Close()` | Closes all SNMP connections (idempotent) |
 | `HealthCheck(ctx) error` | Pings all OLTs, returns first error |
-| `StartPoller(ctx, url, key, interval)` | Background goroutine polling device-registry |
+| `StartPoller(ctx, url, key, interval)` | Background goroutine polling the OLT registry |
 
 **Reconcile diff engine:**
 
@@ -333,7 +333,7 @@ func dynamicHandler(method func(*handler.OnuHandler, http.ResponseWriter, *http.
 
 The `resolveOLT` middleware performs per-tenant ownership checks at request time,
 reading `UserID` from the live registry entry rather than a closure-captured
-constant. This means ownership changes in device-registry take effect on the
+constant. This means ownership changes in the OLT registry take effect on the
 next poll tick without a restart.
 
 **Backward compatibility:**
@@ -396,17 +396,17 @@ ok  github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/snmp              3.011s
 
 ### No configuration changes required
 
-Existing deployments (k3s ConfigMap, Helm values) continue working without any
+Existing deployments (ConfigMap, Helm values) continue working without any
 changes. The refactor is purely internal, the HTTP API, the environment
 variables, and the response format are all identical.
 
 ### New capability: dynamic OLT management
 
-For deployments using `REGISTRY_URL`, OLTs managed in device-registry are now
+For deployments using `REGISTRY_URL`, OLTs managed in the OLT registry are now
 picked up automatically:
 
-1. **Add an OLT** in device-registry → appears in snmp-olt-zte within 30s
-2. **Remove an OLT** in device-registry → 404s within 30s, SNMP connection closed
+1. **Add an OLT** in the OLT registry → appears in snmp-olt-zte within 30s
+2. **Remove an OLT** in the OLT registry → 404s within 30s, SNMP connection closed
 3. **Change OLT connection** (host/port/community) → SNMP reconnection within 30s
 4. **Change OLT ownership** (user_id) → updated in-place within 30s (no reconnection)
 
@@ -415,14 +415,14 @@ picked up automatically:
 Watch the poller with:
 
 ```bash
-kubectl --context=k3s -n misindo-snmp-olt-zte-prod logs -f deploy/snmp-olt-zte \
+kubectl -n <namespace> logs -f deploy/snmp-olt-zte \
   | grep -E 'olt_added|olt_removed|olt_updated|registry_poll'
 ```
 
 ### Tuning
 
 - `REGISTRY_POLL_INTERVAL=30s` (default): suitable for most deployments
-- `REGISTRY_POLL_INTERVAL=10s`: faster pickup, slightly more device-registry load
+- `REGISTRY_POLL_INTERVAL=10s`: faster pickup, slightly more the OLT registry load
 - `REGISTRY_POLL_INTERVAL=0`: disable polling entirely (fetch-once-at-startup)
 
 ---

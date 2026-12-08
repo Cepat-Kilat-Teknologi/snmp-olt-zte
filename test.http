@@ -225,7 +225,7 @@ X-API-Key: {{admin}}
 
 ###############################################
 # Forced-fresh serial-list read (?nocache=true bypasses + refreshes the
-# serial-list Redis cache — used by write-olt-zte pre-write checks)
+# serial-list Redis cache — used by client pre-write checks)
 ###############################################
 
 ### Cached serial list (default) -> 200

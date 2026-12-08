@@ -18,13 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   peer is in `RATE_LIMIT_TRUSTED_PROXIES` (default empty: trust nobody), with
   the XFF chain walked right to left to the first untrusted hop. The fallback
   drops the port from `RemoteAddr`. A malformed value fails startup.
-- **`API_KEY` or `API_USERS` required in production (ADR-018).** The service
+- **`API_KEY` or `API_USERS` required in production.** The service
   refuses to start when `APP_ENV=production` and neither `API_KEY` nor
   `API_USERS` is set. Set `APP_ENV=development` to bypass for local dev.
 
 ### Added
 - `SENTRY_ENVIRONMENT` and `SENTRY_RELEASE` override the Sentry environment
-  (default `APP_ENV`) and release (default `snmp-olt-zte@<version>`) (MIS-12).
+  (default `APP_ENV`) and release (default `snmp-olt-zte@<version>`).
 
 ### Changed
 - Sentry release is now `snmp-olt-zte@<version>` instead of the bare version.
@@ -55,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`main.version`, `main.commit`, `main.buildTime`) and Dockerfile build args.
 - **Burst of "SNMP pool closed" errors after pod start.** The startup cache
   pre-warm ran on the OLT entry built from the initial config. When the
-  device-registry poller later rebuilt that OLT (connection settings differ
+  OLT registry poller later rebuilt that OLT (connection settings differ
   between the startup source and the registry view), the old SNMP pool was
   closed while the pre-warm was still running, so every remaining board and
   PON logged `get_onu_information_failed` with `SNMP pool closed`. Background
@@ -72,7 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SIGTERM after a fixed 300 ms sleep, which could arrive before the server
   registered its signal handler. It now polls `/healthz` on a reserved port
   with a deadline, guards the test binary against an early SIGTERM, and
-  repeats SIGTERM until `main` returns (billing-platform#84).
+  repeats SIGTERM until `main` returns.
 
 ## [3.3.3] - 2026-09-24
 
@@ -82,11 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Smart CI**: doc-only changes (`.md`, `docs/`, `LICENSE`, `.gitignore`) no
   longer trigger full build+push pipeline.
-- **Production Redis migrated to shared redis-ha cluster.** The deployment now
-  uses `redis-ha-master.redis-ha.svc.cluster.local` (DB index 1) instead of a
-  local per-namespace Redis deployment. The local redis container has been removed
-  from the ops-fe Kustomize stack. Config changes: `REDIS_HOST`, `REDIS_DB=1`,
-  `REDIS_PASSWORD` from `redis-ha-password` secret.
+- **Redis settings.** `REDIS_HOST`, `REDIS_DB` and `REDIS_PASSWORD` can point the
+  service at an external Redis.
 
 ### Testing
 - **Go native fuzz tests** -- fuzz tests for SNMP telemetry parsing functions to catch panics and malformed input edge cases.
@@ -155,14 +152,14 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
 - **`GET /api/v1/olt/{id}/uplinks`** (and the bare `/api/v1/uplinks`): SNMP auto-detect of OLT **cards** (ENTITY-MIB `entPhysicalDescr` / `entPhysicalClass` → role: `gpon` / `control` / `uplink` / `power`) and **uplink ethernet ports** (IF-MIB `ifName` / admin / oper / speed → `xgei` = 10G, `gei` = 1G with slot/port). Field-agnostic across ZTE C320 / C300 regardless of card layout or port numbering.
 
 ### Added - Forced-fresh serial-list reads (`?nocache=true`)
-- **`?nocache=true` query parameter** on `GET /api/v1/board/{board}/pon/{pon}/onu_id_sn` and its multi-OLT variant `GET /api/v1/olt/{olt_id}/board/{board}/pon/{pon}/onu_id_sn`. When set, the handler forces a fresh SNMP read that bypasses the `board_<b>_pon_<p>_serial_list` Redis cache and then refreshes that cache with the result. Consumed by write-olt-zte's pre-write ONU existence/uniqueness checks so a delete/replace issued right after a provision sees the OLT's real state instead of a stale serial-list snapshot. Implemented via a context flag (`usecase.WithNoCache` / `noCacheFromContext`) set from the query param in `GetOnuIDAndSerialNumber`; any value other than `true` keeps the cached behaviour, so the change is backward compatible.
+- **`?nocache=true` query parameter** on `GET /api/v1/board/{board}/pon/{pon}/onu_id_sn` and its multi-OLT variant `GET /api/v1/olt/{olt_id}/board/{board}/pon/{pon}/onu_id_sn`. When set, the handler forces a fresh SNMP read that bypasses the `board_<b>_pon_<p>_serial_list` Redis cache and then refreshes that cache with the result. Consumed by a provisioning client's pre-write ONU existence/uniqueness checks so a delete/replace issued right after a provision sees the OLT's real state instead of a stale serial-list snapshot. Implemented via a context flag (`usecase.WithNoCache` / `noCacheFromContext`) set from the query param in `GetOnuIDAndSerialNumber`; any value other than `true` keeps the cached behaviour, so the change is backward compatible.
 - **OpenAPI**: documented the optional `nocache` boolean query parameter (default `false`) on both `onu_id_sn` operations.
 
 ### Fixed
-- **Startup no longer crash-loops when device-registry isn't Ready yet** (cold-cluster race). When `REGISTRY_URL` is set, snmp-olt-zte fetches its OLT inventory from device-registry at boot; if the registry pod scheduled later, the fetch failed (`connection refused`) and the process exited `fatal`, so k8s restarted it repeatedly (CrashLoopBackOff / inflated restart counts) until the registry came up. The startup fetch now **retries with exponential backoff** (1s→8s) for `REGISTRY_STARTUP_TIMEOUT` (default **60s**; `"0"` disables → single attempt) and only fails once that window is exhausted. It still **fails fast on a genuinely-misconfigured/unreachable registry**: deliberately *no* fallback to stale/empty static config, because snmp builds its per-OLT SNMP pools once at startup with no live registry refresher (unlike write-olt-zte, which can degrade gracefully since it re-reads the registry per request).
+- **Startup no longer crash-loops when the OLT registry isn't Ready yet** (cold-cluster race). When `REGISTRY_URL` is set, snmp-olt-zte fetches its OLT inventory from the OLT registry at boot; if the registry pod scheduled later, the fetch failed (`connection refused`) and the process exited `fatal`, so k8s restarted it repeatedly (CrashLoopBackOff / inflated restart counts) until the registry came up. The startup fetch now **retries with exponential backoff** (1s→8s) for `REGISTRY_STARTUP_TIMEOUT` (default **60s**; `"0"` disables → single attempt) and only fails once that window is exhausted. It still **fails fast on a genuinely-misconfigured/unreachable registry**: deliberately *no* fallback to stale/empty static config, because snmp builds its per-OLT SNMP pools once at startup with no live registry refresher.
 - **`InvalidateONUCache` now also clears the serial-list cache key** (`board_<b>_pon_<p>_serial_list`). It previously deleted only the ONU-detail and board/PON-list keys, leaving the separate `onu_id_sn` serial-list cache stale, so a freshly provisioned/removed ONU kept failing later existence checks until that key expired. The serial list is now invalidated alongside the other two, keeping all three coherent.
 - **Healthy ONUs no longer log `parse_last_offline_failed` errors**: `getLastDownDuration` now treats an empty last-offline / last-online timestamp (an ONU that has never gone offline) as a normal empty result and returns an empty duration without logging, instead of attempting to parse the empty string and logging a parse error.
-- **Cache writes survive a canceled/timed-out caller**: the ONU-info and serial-list Redis cache writes (`SaveONUInfoList`, `SaveONUSerialList`) now run on a context detached from the request (`context.WithoutCancel` + a short 5s timeout). Previously, when the original caller canceled or timed out (e.g. a write-olt-zte existence check that gave up, or a singleflight leader that abandoned), the cache write aborted with a spurious `context canceled` error and left the cache unpopulated, so the next read re-walked SNMP.
+- **Cache writes survive a canceled/timed-out caller**: the ONU-info and serial-list Redis cache writes (`SaveONUInfoList`, `SaveONUSerialList`) now run on a context detached from the request (`context.WithoutCancel` + a short 5s timeout). Previously, when the original caller canceled or timed out (e.g. a client existence check that gave up, or a singleflight leader that abandoned), the cache write aborted with a spurious `context canceled` error and left the cache unpopulated, so the next read re-walked SNMP.
 
 ### Added - Per-tenant access control (multi-user)
 - **`API_USERS` registry** (JSON array of `{user_id, api_key, role}`): maps each `X-API-Key` to a user and role. Combined with a `user_id` on each OLT in `OLTS`, a caller only sees the OLTs they own, requesting another tenant's OLT returns **404** (not 403, to prevent enumeration of other tenants' OLT ids). `role:"admin"` sees all OLTs (NOC/monitoring); an OLT with `user_id` 0/unset is admin-only.
@@ -262,10 +259,10 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
 
 ## [3.0.0] - 2026-04-12
 
-**Breaking changes**: this release updates the JSON response format to match the ISP adapter standard. Clients parsing `error.type` or `status:"OK"` must be updated. See migration notes at the bottom of this entry.
+**Breaking changes**: this release updates the JSON response format to use a common envelope. Clients parsing `error.type` or `status:"OK"` must be updated. See migration notes at the bottom of this entry.
 
 ### Added - Agent Integration Readiness
-- **Response format**: `error_code` field at top level (was nested `error.type`), success `status` changed from `"OK"` to `"success"` to align with ISP adapter standard (`isp-adapter-standard` wiki)
+- **Response format**: `error_code` field at top level (was nested `error.type`), success `status` changed from `"OK"` to `"success"` to match a common response envelope
 - **request_id** field in error response body (was header-only)
 - **Zap logger** via new `pkg/logger` package with `service`/`version`/`module` base fields and `WithRequestID(ctx)` helper
 - **`internal/reqctx`** package to share request-ID context key without import cycles
@@ -285,7 +282,7 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
 - **`utils.ErrorResponse`** struct: flat `error_code` (was nested `error.type`), `data` field (was nested `error.message`), new `request_id` field
 - **`loadRoutes`** signature: now takes `(handler, *health.Checker)` (pass nil to skip dependency gating)
 - **Handler logs**: `log := logger.WithRequestID(r.Context())` at the top of each handler, removes explicit `zap.String("request_id", ...)` plumbing
-- **Duration fields**: renamed `elapsed_time` → `duration_ms` in request logs (snake_case + `_ms` suffix per `isp-logging-standard`)
+- **Duration fields**: renamed `elapsed_time` → `duration_ms` in request logs (snake_case + `_ms` suffix)
 - **API version exposure**: new `APIVersionHeader` middleware emits `X-API-Version` (v1), `X-App-Version` (semver), and `X-Build-Commit` (short SHA) on every response
 - **`internal/buildinfo`** package exposing version/commit/build-time/uptime: wired from `main.go` ldflags
 - **`/version`** endpoint returns JSON build metadata for release verification and dashboard panels

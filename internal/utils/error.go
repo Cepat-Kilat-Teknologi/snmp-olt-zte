@@ -97,7 +97,7 @@ func HandleError(w http.ResponseWriter, r *http.Request, err error) {
 			if apperrors.IsDeviceUnreachable(appErr.Err) {
 				// Dependency-unreachable: the OLT cannot be reached over SNMP
 				// (connection refused, timeout, no response, socket error).
-				// Per the ISP Adapter Standard this is 503, not 500.
+				// This is 503, not 500.
 				logger.Warn("snmp_device_unreachable", fields...)
 				writeErrorWithCode(w, http.StatusServiceUnavailable, "Service Unavailable",
 					string(apperrors.ErrorTypeServiceUnavailable), requestID, appErr)

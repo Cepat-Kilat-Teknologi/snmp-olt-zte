@@ -82,7 +82,7 @@ func (a *App) Start(ctx context.Context) error {
 		return fmt.Errorf("no OLT could be initialized")
 	}
 
-	// Start the device-registry poller when REGISTRY_URL is set. Static
+	// Start the OLT registry poller when REGISTRY_URL is set. Static
 	// deployments (OLTS / OLTS_FILE) skip this — the registry stays as-is.
 	if registryURL := os.Getenv("REGISTRY_URL"); registryURL != "" {
 		apiKey := os.Getenv("REGISTRY_API_KEY")
@@ -119,7 +119,7 @@ func (a *App) Start(ctx context.Context) error {
 		)
 
 		// Webhook is configured either from env (TRAP_WEBHOOK_*) or live from
-		// device-registry (REGISTRY_URL). initWebhook installs the active client
+		// the OLT registry (REGISTRY_URL). initWebhook installs the active client
 		// and, when REGISTRY_URL is set, refreshes it without a restart.
 		initWebhook(trap.WebhookSettings{
 			URL:     cfg.TrapCfg.WebhookURL,
