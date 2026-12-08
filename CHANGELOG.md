@@ -86,6 +86,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `gitleaks.yml` to `actions/checkout@v7`.
 
 ### Fixed
+- **Cache refresh and invalidation.** At most one background refresh runs per
+  board/PON, with a 90s limit and independent of the triggering request. A
+  `?nocache=true` read no longer shares the result of a cached read that is in
+  flight. Cache invalidation now also removes the empty ONU ID list.
 - **SNMP trap receive loop no longer blocks on handler work, and bind failures
   no longer hang startup.** Accepted traps are processed by a bounded worker
   pool (overflow drops with `snmp_traps_dropped_total{reason="queue_full"}`),
