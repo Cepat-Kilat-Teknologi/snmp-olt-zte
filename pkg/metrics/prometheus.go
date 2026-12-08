@@ -98,6 +98,16 @@ var (
 		},
 		[]string{"reason"},
 	)
+
+	// WebhookRejectedTotal counts webhook deliveries rejected with a
+	// non-retryable 4xx status, partitioned by HTTP status code.
+	WebhookRejectedTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "snmp_webhook_rejected_total",
+			Help: "Total number of webhook deliveries rejected with a non-retryable 4xx status.",
+		},
+		[]string{"status"},
+	)
 )
 
 func init() {
@@ -110,6 +120,7 @@ func init() {
 		CacheHitsTotal,
 		CacheMissesTotal,
 		SNMPTrapsDroppedTotal,
+		WebhookRejectedTotal,
 	)
 }
 
@@ -202,4 +213,9 @@ func RecordCacheMiss(cacheType string) {
 // RecordTrapDropped increments the dropped trap counter for the given reason.
 func RecordTrapDropped(reason string) {
 	SNMPTrapsDroppedTotal.WithLabelValues(reason).Inc()
+}
+
+// RecordWebhookRejected increments the rejected webhook counter for a non-retryable 4xx status.
+func RecordWebhookRejected(statusCode int) {
+	WebhookRejectedTotal.WithLabelValues(strconv.Itoa(statusCode)).Inc()
 }

@@ -24,6 +24,8 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
+      # Longer than SHUTDOWN_TIMEOUT (default 90s) so draining is not cut off.
+      terminationGracePeriodSeconds: 95
       containers:
         - name: snmp-olt-zte
           image: cepatkilatteknologi/snmp-olt-zte:3.2.0

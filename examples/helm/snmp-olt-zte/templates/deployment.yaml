@@ -25,6 +25,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 65534
         fsGroup: 65534
+      # Longer than SHUTDOWN_TIMEOUT (default 90s) so draining is not cut off.
+      terminationGracePeriodSeconds: 95
       containers:
         - name: {{ .Chart.Name }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"

@@ -90,6 +90,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   board/PON, with a 90s limit and independent of the triggering request. A
   `?nocache=true` read no longer shares the result of a cached read that is in
   flight. Cache invalidation now also removes the empty ONU ID list.
+- Graceful shutdown waits `SHUTDOWN_TIMEOUT` (default `90s`, was a fixed 10s)
+  and logs with zap. The example manifests set
+  `terminationGracePeriodSeconds: 95` to match.
+- Helm chart `3.2.3`: sets `terminationGracePeriodSeconds` to 95.
+- `POST /api/v1/webhook/test` and `/notify` make one delivery attempt within
+  10s and answer `502` on failure. Invalid JSON bodies get `400`; empty bodies
+  stay valid.
+- A webhook 4xx other than 408 and 429 is no longer retried. It is logged with
+  scheme and host only and counted in `snmp_webhook_rejected_total{status}`.
+- An unverified trap can no longer replace a verified alarm queued
+  concurrently for the same ONU.
 - **SNMP trap receive loop no longer blocks on handler work, and bind failures
   no longer hang startup.** Accepted traps are processed by a bounded worker
   pool (overflow drops with `snmp_traps_dropped_total{reason="queue_full"}`),
