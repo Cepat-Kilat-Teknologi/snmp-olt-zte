@@ -221,12 +221,12 @@ powerMonitor:
 
 # -- Health check endpoint path
 healthcheck:
-  path: /health
+  path: /healthz
 
 # -- Liveness probe configuration
 livenessProbe:
   httpGet:
-    path: /health
+    path: /healthz
     port: http
   initialDelaySeconds: 30
   periodSeconds: 30
@@ -236,7 +236,7 @@ livenessProbe:
 # -- Readiness probe configuration
 readinessProbe:
   httpGet:
-    path: /health
+    path: /readyz
     port: http
   initialDelaySeconds: 10
   periodSeconds: 10
