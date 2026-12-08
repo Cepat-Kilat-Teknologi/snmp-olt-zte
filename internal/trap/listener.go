@@ -1,15 +1,19 @@
 package trap
 
 import (
+	"crypto/subtle"
 	"fmt"
+	"hash/fnv"
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/config"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/metrics"
 	"github.com/gosnmp/gosnmp"
 	"go.uber.org/zap"
 )
@@ -31,13 +35,31 @@ const (
 	// Legacy OIDs (status/reason — may appear in some firmware versions)
 	OIDOnuStatus    = ".1.3.6.1.4.1.3902.1082.500.10.2.3.8.1.4"
 	OIDOnuOffReason = ".1.3.6.1.4.1.3902.1082.500.10.2.3.8.1.7"
+
+	DropReasonUnauthorizedSource = "unauthorized_source"
+	DropReasonInvalidCommunity   = "invalid_community"
+	DropReasonQueueFull          = "queue_full"
+
+	defaultWorkerCount = 4
+	defaultQueueSize   = 4096
+)
+
+type enqueueResult int
+
+const (
+	enqueueAccepted enqueueResult = iota
+	enqueueQueueFull
+	enqueueClosed
 )
 
 // ListenerConfig holds configuration for the trap listener
 type ListenerConfig struct {
-	Port      uint16
-	Community string
-	OnEvent   func(event model.TrapEvent)
+	Port           uint16
+	Community      string
+	AllowedSources *SourceAllowlist
+	Workers        int
+	QueueSize      int
+	OnEvent        func(event model.TrapEvent)
 }
 
 // Listener wraps gosnmp.TrapListener
@@ -45,11 +67,35 @@ type Listener struct {
 	tl     *gosnmp.TrapListener
 	config ListenerConfig
 	addr   string
+
+	// One queue per worker: events of one ONU always reach the same worker, so
+	// an alarm and its recovery are processed in arrival order.
+	queues []chan model.TrapEvent
+	stopCh chan struct{}
+
+	mu             sync.Mutex
+	workersStarted bool
+	closed         bool
+	wg             sync.WaitGroup
+	closeOnce      sync.Once
 }
 
 // NewListener creates a new SNMP trap listener
 func NewListener(cfg ListenerConfig) *Listener {
 	addr := fmt.Sprintf("0.0.0.0:%d", cfg.Port)
+
+	if cfg.Community == "" {
+		logger.Warn("snmp_trap_community_empty_skipping_community_check")
+	}
+
+	workers := cfg.Workers
+	if workers <= 0 {
+		workers = defaultWorkerCount
+	}
+	queueSize := cfg.QueueSize
+	if queueSize <= 0 {
+		queueSize = defaultQueueSize
+	}
 
 	tl := gosnmp.NewTrapListener()
 	tl.Params = &gosnmp.GoSNMP{
@@ -57,10 +103,17 @@ func NewListener(cfg ListenerConfig) *Listener {
 		Version:   gosnmp.Version2c,
 	}
 
+	queues := make([]chan model.TrapEvent, workers)
+	for i := range queues {
+		queues[i] = make(chan model.TrapEvent, max(1, queueSize/workers))
+	}
+
 	listener := &Listener{
 		tl:     tl,
 		config: cfg,
 		addr:   addr,
+		queues: queues,
+		stopCh: make(chan struct{}),
 	}
 
 	tl.OnNewTrap = listener.handleTrap
@@ -79,16 +132,102 @@ func (l *Listener) Listening() <-chan bool {
 	return l.tl.Listening()
 }
 
-// Close stops the trap listener
+// Close stops the trap listener and waits for worker goroutines to exit.
 func (l *Listener) Close() error {
-	logger.Info("closing_snmp_trap_listener")
-	l.tl.Close()
+	l.closeOnce.Do(func() {
+		logger.Info("closing_snmp_trap_listener")
+		l.tl.Close()
+	})
+
+	l.mu.Lock()
+	if !l.closed {
+		l.closed = true
+		close(l.stopCh)
+	}
+	l.mu.Unlock()
+
+	l.wg.Wait()
 	return nil
 }
 
-// handleTrap processes incoming SNMP trap PDUs
+func (l *Listener) enqueue(event model.TrapEvent) enqueueResult {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return enqueueClosed
+	}
+	if !l.workersStarted {
+		l.workersStarted = true
+		l.wg.Add(len(l.queues))
+		for _, queue := range l.queues {
+			go l.worker(queue)
+		}
+	}
+	select {
+	case l.queues[shardFor(event, len(l.queues))] <- event:
+		l.mu.Unlock()
+		return enqueueAccepted
+	default:
+		l.mu.Unlock()
+		return enqueueQueueFull
+	}
+}
+
+// shardFor maps an ONU to a fixed worker index.
+func shardFor(event model.TrapEvent, n int) int {
+	h := fnv.New32a()
+	_, _ = fmt.Fprintf(h, "%s/%d/%d/%d", event.Source, event.Board, event.PON, event.OnuID)
+	return int(h.Sum32() % uint32(n))
+}
+
+func (l *Listener) worker(queue <-chan model.TrapEvent) {
+	defer l.wg.Done()
+	for {
+		// Prioritize shutdown so Close does not block draining a backlog of slow handlers.
+		select {
+		case <-l.stopCh:
+			return
+		default:
+		}
+		select {
+		case <-l.stopCh:
+			return
+		case event := <-queue:
+			l.config.OnEvent(event)
+		}
+	}
+}
+
+// handleTrap validates and parses incoming SNMP trap PDUs and enqueues them for
+// background processing so the UDP receive loop never blocks on SNMP or HTTP work.
 func (l *Listener) handleTrap(packet *gosnmp.SnmpPacket, addr *net.UDPAddr) {
-	source := addr.IP.String()
+	if packet == nil {
+		return
+	}
+
+	var sourceIP net.IP
+	source := "unknown"
+	if addr != nil && addr.IP != nil {
+		sourceIP = addr.IP
+		source = addr.IP.String()
+	}
+
+	if !l.config.AllowedSources.Allows(sourceIP) {
+		metrics.RecordTrapDropped(DropReasonUnauthorizedSource)
+		logger.Warn("trap_dropped",
+			zap.String("reason", DropReasonUnauthorizedSource),
+			zap.String("source", source))
+		return
+	}
+
+	if l.config.Community != "" &&
+		subtle.ConstantTimeCompare([]byte(packet.Community), []byte(l.config.Community)) != 1 {
+		metrics.RecordTrapDropped(DropReasonInvalidCommunity)
+		logger.Warn("trap_dropped",
+			zap.String("reason", DropReasonInvalidCommunity),
+			zap.String("source", source))
+		return
+	}
 
 	logger.Debug("received_snmp_trap",
 		zap.String("source", source),
@@ -155,6 +294,20 @@ func (l *Listener) handleTrap(packet *gosnmp.SnmpPacket, addr *net.UDPAddr) {
 		}
 	}
 
+	if l.config.OnEvent != nil {
+		switch l.enqueue(event) {
+		case enqueueAccepted:
+		case enqueueQueueFull:
+			metrics.RecordTrapDropped(DropReasonQueueFull)
+			logger.Warn("trap_dropped",
+				zap.String("reason", DropReasonQueueFull),
+				zap.String("source", source))
+			return
+		case enqueueClosed:
+			return
+		}
+	}
+
 	logger.Info("trap_event_processed",
 		zap.String("source", source),
 		zap.Int("board", event.Board),
@@ -165,10 +318,6 @@ func (l *Listener) handleTrap(packet *gosnmp.SnmpPacket, addr *net.UDPAddr) {
 		zap.String("name", event.Name),
 		zap.String("description", event.Description),
 		zap.String("serial", event.SerialNumber))
-
-	if l.config.OnEvent != nil {
-		l.config.OnEvent(event)
-	}
 }
 
 // extractString converts gosnmp OctetString ([]byte) or string value to string

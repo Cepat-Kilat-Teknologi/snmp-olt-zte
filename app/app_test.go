@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -60,6 +63,156 @@ func TestApp_Start_MalformedTrustedProxies(t *testing.T) {
 	err := New().Start(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "RATE_LIMIT_TRUSTED_PROXIES") {
 		t.Fatalf("Start() error = %v, want RATE_LIMIT_TRUSTED_PROXIES error", err)
+	}
+}
+
+func TestApp_Start_MalformedTrapAllowedSources(t *testing.T) {
+	t.Setenv("SNMP_HOST", "192.0.2.1")
+	t.Setenv("SNMP_COMMUNITY", "public")
+	t.Setenv("TRAP_ALLOWED_SOURCES", "192.0.2.0/33")
+
+	err := New().Start(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "TRAP_ALLOWED_SOURCES") {
+		t.Fatalf("Start() error = %v, want TRAP_ALLOWED_SOURCES error", err)
+	}
+}
+
+func TestWaitTrapListener(t *testing.T) {
+	t.Run("ready", func(t *testing.T) {
+		listening := make(chan bool, 1)
+		listening <- true
+		errCh := make(chan error, 1)
+
+		if err := waitTrapListener(context.Background(), listening, errCh, time.Second); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("start error", func(t *testing.T) {
+		listening := make(chan bool)
+		errCh := make(chan error, 1)
+		wantErr := errors.New("address already in use")
+		errCh <- wantErr
+
+		err := waitTrapListener(context.Background(), listening, errCh, time.Second)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("got %v, want wrapped %v", err, wantErr)
+		}
+	})
+
+	t.Run("start returned nil early", func(t *testing.T) {
+		listening := make(chan bool)
+		errCh := make(chan error, 1)
+		errCh <- nil
+
+		err := waitTrapListener(context.Background(), listening, errCh, time.Second)
+		if err == nil {
+			t.Fatal("expected error when listener exits before ready")
+		}
+	})
+
+	t.Run("context canceled", func(t *testing.T) {
+		listening := make(chan bool)
+		errCh := make(chan error)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		err := waitTrapListener(ctx, listening, errCh, time.Second)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		listening := make(chan bool)
+		errCh := make(chan error)
+
+		err := waitTrapListener(context.Background(), listening, errCh, time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "not ready") {
+			t.Fatalf("got %v, want timeout error", err)
+		}
+	})
+}
+
+func TestApp_Start_TrapBindFailureContinuesHTTP(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("Failed to start miniredis: %v", err)
+	}
+	defer mr.Close()
+
+	snmpUDP, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Failed to start SNMP UDP listener: %v", err)
+	}
+	defer func() { _ = snmpUDP.Close() }()
+	snmpPort := snmpUDP.LocalAddr().(*net.UDPAddr).Port
+
+	// Same network and address as the trap listener, so its bind fails on every OS.
+	occupiedTrap, err := net.ListenPacket("udp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("Failed to occupy trap UDP port: %v", err)
+	}
+	defer func() { _ = occupiedTrap.Close() }()
+	trapPort := occupiedTrap.LocalAddr().(*net.UDPAddr).Port
+
+	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Failed to reserve HTTP port: %v", err)
+	}
+	httpPort := httpLn.Addr().(*net.TCPAddr).Port
+	_ = httpLn.Close()
+
+	t.Setenv("SNMP_HOST", "127.0.0.1")
+	t.Setenv("SNMP_COMMUNITY", "public")
+	t.Setenv("SNMP_PORT", strconv.Itoa(snmpPort))
+	t.Setenv("REDIS_HOST", mr.Host())
+	t.Setenv("REDIS_PORT", mr.Port())
+	t.Setenv("REDIS_PASSWORD", "")
+	t.Setenv("SERVER_PORT", strconv.Itoa(httpPort))
+	t.Setenv("TRAP_ENABLED", "true")
+	t.Setenv("TRAP_PORT", strconv.Itoa(trapPort))
+	t.Setenv("CACHE_PREWARM", "false")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- New().Start(ctx)
+	}()
+
+	// Verify HTTP server comes up despite trap listener bind failure.
+	client := &http.Client{Timeout: 200 * time.Millisecond}
+	healthURL := fmt.Sprintf("http://127.0.0.1:%d/healthz", httpPort)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(5 * time.Second)
+	for {
+		resp, reqErr := client.Get(healthURL)
+		if reqErr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		select {
+		case err := <-startDone:
+			t.Fatalf("app.Start exited early: %v", err)
+		case <-deadline:
+			t.Fatal("HTTP server did not become ready after trap bind failure")
+		case <-ticker.C:
+		}
+	}
+
+	cancel()
+	select {
+	case err := <-startDone:
+		if err != nil {
+			t.Fatalf("app.Start returned error on shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("app.Start did not shut down within deadline")
 	}
 }
 
