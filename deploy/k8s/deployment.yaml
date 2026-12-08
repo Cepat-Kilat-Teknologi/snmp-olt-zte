@@ -44,6 +44,8 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+      # Longer than SHUTDOWN_TIMEOUT (default 90s) so draining is not cut off.
+      terminationGracePeriodSeconds: 95
       containers:
         - name: snmp-olt-zte
           image: ghcr.io/your-org/snmp-olt-zte:latest  # pin to a tag in production

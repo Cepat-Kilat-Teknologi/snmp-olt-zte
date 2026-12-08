@@ -4,12 +4,15 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/errors"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
+	"go.uber.org/zap"
 )
 
 func TestNewBatcher(t *testing.T) {
@@ -940,6 +943,49 @@ func TestBatcher_AddUnverified(t *testing.T) {
 	b.AddUnverified(event)
 	if len(b.groups[SeverityCritical]) != 0 {
 		t.Error("queued into a CRITICAL queue that is never flushed")
+	}
+}
+
+func TestBatcher_AddUnverified_ConcurrentWithAdd(t *testing.T) {
+	defer logger.SetForTest(zap.NewNop())()
+
+	const iterations = 1000
+	b := NewBatcher(nil, nil, map[Severity]time.Duration{
+		SeverityCritical: time.Hour,
+		SeverityLow:      time.Hour,
+	})
+
+	for i := 1; i <= iterations; i++ {
+		verified := model.TrapEvent{Board: 1, PON: 1, OnuID: i, EventType: "DyingGasp"}
+		unverified := model.TrapEvent{Board: 1, PON: 1, OnuID: i, EventType: "StatusChange"}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			b.Add(verified)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			b.AddUnverified(unverified)
+		}()
+		close(start)
+		wg.Wait()
+
+		key := onuKey(verified)
+		b.mu.Lock()
+		lowEntry := b.groups[SeverityLow][key]
+		critEntry := b.groups[SeverityCritical][key]
+		b.mu.Unlock()
+
+		// In both serializable orders (AddUnverified then Add, or Add then AddUnverified),
+		// the verified DyingGasp alarm must win and no Offline entry may remain.
+		if lowEntry == nil || lowEntry.event.EventType != "DyingGasp" || critEntry != nil {
+			t.Fatalf("iteration %d: unverified alarm overwrote verified alarm (low=%+v, critical=%+v)", i, lowEntry, critEntry)
+		}
 	}
 }
 

@@ -1,10 +1,12 @@
 package trap
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/metrics"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
@@ -235,4 +239,145 @@ func TestWithoutURL_KeepsOtherErrors(t *testing.T) {
 	if got := withoutURL(err); got != err {
 		t.Errorf("withoutURL changed a non-URL error: %v", got)
 	}
+}
+
+func TestWebhookSend_NonRetryable4xx_LogsRedactedAndIncrementsMetric(t *testing.T) {
+	const (
+		pathSecret  = "bot123:PATH_SECRET"
+		querySecret = "QUERY_SECRET"
+	)
+
+	for _, status := range []int{
+		http.StatusBadRequest,
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound,
+	} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				attempts.Add(1)
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+
+			core, logs := observer.New(zap.DebugLevel)
+			defer logger.SetForTest(zap.New(core))()
+
+			statusLabel := strconv.Itoa(status)
+			before := testutil.ToFloat64(metrics.WebhookRejectedTotal.WithLabelValues(statusLabel))
+
+			rawURL := server.URL + "/" + pathSecret + "/sendMessage?token=" + querySecret
+			NewWebhookClient(rawURL, 3, 5, nil).Send(model.TrapEvent{EventType: "LOS"})
+
+			if got := attempts.Load(); got != 1 {
+				t.Errorf("non-retryable %d should not retry: got %d attempts, want 1", status, got)
+			}
+
+			after := testutil.ToFloat64(metrics.WebhookRejectedTotal.WithLabelValues(statusLabel))
+			if after != before+1 {
+				t.Errorf("snmp_webhook_rejected_total{status=%q} = %v, want %v", statusLabel, after, before+1)
+			}
+
+			rejectedLogs := logs.FilterMessage("webhook_request_rejected")
+			if rejectedLogs.Len() != 1 {
+				t.Fatalf("expected 1 webhook_request_rejected log entry, got %d", rejectedLogs.Len())
+			}
+			fields := rejectedLogs.All()[0].ContextMap()
+			if fields["url"] != server.URL {
+				t.Errorf("logged url = %v, want %q", fields["url"], server.URL)
+			}
+			for _, entry := range logs.All() {
+				text := fmt.Sprint(entry.ContextMap())
+				if strings.Contains(text, pathSecret) || strings.Contains(text, querySecret) || strings.Contains(text, "token=") {
+					t.Errorf("%s leaked secret or query string: %s", entry.Message, text)
+				}
+			}
+		})
+	}
+}
+
+func TestWebhookSend_RetryableStatus_DoesNotIncrementRejectedMetric(t *testing.T) {
+	for _, status := range []int{
+		http.StatusRequestTimeout,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+	} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+
+			statusLabel := strconv.Itoa(status)
+			before := testutil.ToFloat64(metrics.WebhookRejectedTotal.WithLabelValues(statusLabel))
+
+			NewWebhookClient(server.URL, 0, 5, nil).Send(model.TrapEvent{EventType: "LOS"})
+
+			after := testutil.ToFloat64(metrics.WebhookRejectedTotal.WithLabelValues(statusLabel))
+			if after != before {
+				t.Errorf("retryable status %d incremented rejected metric: before=%v after=%v", status, before, after)
+			}
+		})
+	}
+}
+
+func TestWebhookSendOnce_SingleAttemptAndContextTimeout(t *testing.T) {
+	t.Run("no retry on 500", func(t *testing.T) {
+		var attempts atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer server.Close()
+
+		client := NewWebhookClient(server.URL, 5, 10, nil)
+		err := client.SendOnce(context.Background(), model.TrapEvent{EventType: "test"})
+		if err == nil {
+			t.Fatal("expected error on 500 response")
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Errorf("SendOnce made %d attempts, want 1", got)
+		}
+	})
+
+	t.Run("honors context deadline", func(t *testing.T) {
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}))
+		defer server.Close()
+		defer close(release)
+
+		client := NewWebhookClient(server.URL, 5, 60, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		err := client.SendOnce(ctx, model.TrapEvent{EventType: "test"})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("SendOnce error = %v, want context.DeadlineExceeded", err)
+		}
+	})
+
+	t.Run("format failure is returned", func(t *testing.T) {
+		client := NewWebhookClient("http://127.0.0.1:1", 3, 5, &failingFormatter{})
+		err := client.SendOnce(context.Background(), model.TrapEvent{EventType: "test"})
+		if err == nil || !strings.Contains(err.Error(), "format webhook payload") {
+			t.Errorf("SendOnce error = %v, want a format error", err)
+		}
+	})
+
+	t.Run("invalid URL returns redacted error", func(t *testing.T) {
+		client := NewWebhookClient("://bad-url/secret?k=1", 3, 5, nil)
+		err := client.SendOnce(context.Background(), model.TrapEvent{EventType: "test"})
+		if err == nil {
+			t.Fatal("expected error for invalid URL")
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Errorf("error leaked secret: %v", err)
+		}
+	})
 }

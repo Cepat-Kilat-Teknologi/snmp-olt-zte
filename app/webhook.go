@@ -1,8 +1,11 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -30,6 +33,10 @@ var whEnv trap.WebhookSettings
 // to exercise the hot-swap loop without waiting.
 var webhookRefreshInterval = 45 * time.Second
 
+// webhookHandlerTimeout caps interactive webhook test/notify HTTP handlers so
+// they always respond well within the server WriteTimeout (30s).
+var webhookHandlerTimeout = 10 * time.Second
+
 func setWhEnv(s trap.WebhookSettings) { whMu.Lock(); whEnv = s; whMu.Unlock() }
 func getWhEnv() trap.WebhookSettings  { whMu.RLock(); defer whMu.RUnlock(); return whEnv }
 
@@ -42,6 +49,17 @@ func getWebhookRefreshInterval() time.Duration {
 	whMu.RLock()
 	defer whMu.RUnlock()
 	return webhookRefreshInterval
+}
+
+func setWebhookHandlerTimeout(d time.Duration) {
+	whMu.Lock()
+	webhookHandlerTimeout = d
+	whMu.Unlock()
+}
+func getWebhookHandlerTimeout() time.Duration {
+	whMu.RLock()
+	defer whMu.RUnlock()
+	return webhookHandlerTimeout
 }
 
 func regSource() (string, string) {
@@ -113,36 +131,67 @@ func webhookRefresher() {
 	}
 }
 
+// decodeOptionalJSON decodes a JSON request body into dst. An empty body is
+// valid; malformed JSON or trailing tokens return an error.
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return fmt.Errorf("decode JSON body: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected trailing data after JSON body")
+	}
+	return nil
+}
+
 // webhookTestHandler sends a test notification using the current config, so the
 // UI "Test webhook" button verifies the destination live.
-func webhookTestHandler(w http.ResponseWriter, _ *http.Request) {
+func webhookTestHandler(w http.ResponseWriter, r *http.Request) {
+	var body struct{}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"message": "invalid JSON body"})
+		return
+	}
 	s := currentWebhookSettings()
 	wc := trap.BuildWebhookClient(s)
 	if wc == nil {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"message": "webhook is disabled or has no URL"})
 		return
 	}
-	wc.Send(model.TrapEvent{
+	ctx, cancel := context.WithTimeout(r.Context(), getWebhookHandlerTimeout())
+	defer cancel()
+	if err := wc.SendOnce(ctx, model.TrapEvent{
 		Timestamp:   time.Now(),
 		Source:      "webhook-test",
 		EventType:   "test",
 		Status:      "test",
 		Name:        "Webhook test",
 		Description: "Test notification from snmp-olt-zte — your webhook is configured correctly.",
-	})
+	}); err != nil {
+		writeJSONStatus(w, http.StatusBadGateway, map[string]string{"message": "webhook delivery failed"})
+		return
+	}
 	writeJSONStatus(w, http.StatusOK, map[string]string{"message": "test notification sent"})
 }
 
 // webhookNotifyHandler sends a custom notification via the current webhook
-// config + platform formatter. Used by the BFF to alert operators on events it
-// owns (e.g. a provisioning failure). Best-effort: a disabled webhook is a no-op.
+// config and platform formatter. Best-effort: a disabled webhook is a no-op.
 func webhookNotifyHandler(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
 		Status      string `json:"status"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"message": "invalid JSON body"})
+		return
+	}
 	if body.Name == "" {
 		body.Name = "Notification"
 	}
@@ -155,13 +204,18 @@ func webhookNotifyHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusOK, map[string]string{"message": "webhook disabled — skipped"})
 		return
 	}
-	wc.Send(model.TrapEvent{
+	ctx, cancel := context.WithTimeout(r.Context(), getWebhookHandlerTimeout())
+	defer cancel()
+	if err := wc.SendOnce(ctx, model.TrapEvent{
 		Timestamp:   time.Now(),
 		Source:      "provisioning",
 		EventType:   "provisioning",
 		Status:      body.Status,
 		Name:        body.Name,
 		Description: body.Description,
-	})
+	}); err != nil {
+		writeJSONStatus(w, http.StatusBadGateway, map[string]string{"message": "webhook delivery failed"})
+		return
+	}
 	writeJSONStatus(w, http.StatusOK, map[string]string{"message": "notification sent"})
 }
