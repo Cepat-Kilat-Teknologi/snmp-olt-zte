@@ -17,6 +17,7 @@ const (
 	ErrorTypeValidation   ErrorType = "VALIDATION_ERROR" // Error type for validation failures
 	ErrorTypeNotFound     ErrorType = "NOT_FOUND"        // Error type for resource not found
 	ErrorTypeUnauthorized ErrorType = "UNAUTHORIZED"     // Error type for authentication failures (401)
+	ErrorTypeForbidden    ErrorType = "FORBIDDEN"        // Error type for authorization failures (403)
 	ErrorTypeSNMP         ErrorType = "SNMP_ERROR"       // Error type for SNMP operations
 	ErrorTypeRedis        ErrorType = "REDIS_ERROR"      // Error type for Redis operations
 	ErrorTypeConfig       ErrorType = "CONFIG_ERROR"     // Error type for configuration issues
@@ -75,6 +76,15 @@ func NewNotFoundError(resource string, identifier any) *AppError {
 func NewUnauthorizedError(message string) *AppError {
 	return &AppError{
 		Type:    ErrorTypeUnauthorized,
+		Message: message,
+	}
+}
+
+// NewForbiddenError creates a new authorization error (HTTP 403).
+// Used when an authenticated caller lacks permission for the operation.
+func NewForbiddenError(message string) *AppError {
+	return &AppError{
+		Type:    ErrorTypeForbidden,
 		Message: message,
 	}
 }

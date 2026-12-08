@@ -3,8 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/buildinfo"
@@ -15,7 +15,6 @@ import (
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/reqctx"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/utils"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/metrics"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/snmp"
 	"github.com/go-chi/chi/v5"
 	"github.com/riandyrn/otelchi"
 )
@@ -50,7 +49,7 @@ func loadRoutes(onuHandler *handler.OnuHandler, checker *health.Checker, boards 
 // `users` is the api_key -> Principal registry (nil = per-user auth off, legacy
 // single key `legacyKey` applies). When users is set, each OLT is guarded by
 // RequireOLTOwner so a tenant only sees its own OLTs.
-func loadRoutesMulti(olts []oltRoute, defaultOLT string, checker *health.Checker, users map[string]reqctx.Principal, legacyKey string) http.Handler {
+func loadRoutesMulti(olts []oltRoute, defaultOLT string, checker *health.Checker, users map[string]reqctx.Principal, legacyKey string, allowedCIDRs ...netip.Prefix) http.Handler {
 	router := chi.NewRouter()
 
 	// Request ID tracking (must be first so all downstream middleware sees it).
@@ -103,7 +102,7 @@ func loadRoutesMulti(olts []oltRoute, defaultOLT string, checker *health.Checker
 
 	// Ad-hoc SNMP connection test (target supplied in the body, not the registry)
 	// — used by the Devices UI to verify reachability/community before saving.
-	apiV1Group.Post("/test", snmpTestHandler)
+	apiV1Group.Post("/test", newSNMPTester(allowedCIDRs).ServeHTTP)
 
 	// Send a test trap notification using the current webhook config (Settings UI).
 	apiV1Group.Post("/webhook/test", webhookTestHandler)
@@ -191,7 +190,7 @@ func OLTEntryFromContext(ctx context.Context) *OLTEntry {
 // of a static []oltRoute it takes the live *OLTRegistry. OLT resolution moves
 // from route setup time to request time, so new OLTs are served immediately
 // after the poller reconciles them — no restart needed.
-func loadRoutesWithRegistry(reg *OLTRegistry, checker *health.Checker, users map[string]reqctx.Principal, legacyKey string) http.Handler {
+func loadRoutesWithRegistry(reg *OLTRegistry, checker *health.Checker, users map[string]reqctx.Principal, legacyKey string, allowedCIDRs ...netip.Prefix) http.Handler {
 	router := chi.NewRouter()
 
 	// ── Global middleware (identical to loadRoutesMulti) ──
@@ -221,7 +220,7 @@ func loadRoutesWithRegistry(reg *OLTRegistry, checker *health.Checker, users map
 	apiV1Group := chi.NewRouter()
 	apiV1Group.Use(middleware.Authenticator(users, legacyKey))
 
-	apiV1Group.Post("/test", snmpTestHandler)
+	apiV1Group.Post("/test", newSNMPTester(allowedCIDRs).ServeHTTP)
 	apiV1Group.Post("/webhook/test", webhookTestHandler)
 	apiV1Group.Post("/webhook/notify", webhookNotifyHandler)
 
@@ -406,47 +405,4 @@ func writeJSONStatus(w http.ResponseWriter, code int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(body)
-}
-
-// snmpTestHandler performs a read-only SNMP probe (sysUpTime GET) against a
-// target supplied in the request body — NOT the registry — so the Devices UI can
-// verify reachability + community before saving. On failure it returns a non-200
-// with a `message` field (the BFF surfaces it).
-func snmpTestHandler(w http.ResponseWriter, r *http.Request) {
-	var b struct {
-		Host      string `json:"host"`
-		Port      uint16 `json:"port"`
-		Community string `json:"community"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
-		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"message": "invalid JSON body"})
-		return
-	}
-	if b.Host == "" || b.Community == "" {
-		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"message": "host and community are required"})
-		return
-	}
-	if b.Port == 0 {
-		b.Port = 161
-	}
-	client, err := snmp.SetupSnmpConnectionWith(b.Host, b.Port, b.Community)
-	if err != nil {
-		writeJSONStatus(w, http.StatusBadGateway, map[string]string{"message": err.Error()})
-		return
-	}
-	defer func() { _ = client.Conn.Close() }()
-
-	res, err := client.Get([]string{"1.3.6.1.2.1.1.3.0"}) // sysUpTime.0
-	if err != nil || len(res.Variables) == 0 {
-		msg := "no SNMP response (check host/port/community + device SNMP ACL)"
-		if err != nil {
-			msg = err.Error()
-		}
-		writeJSONStatus(w, http.StatusBadGateway, map[string]string{"message": msg})
-		return
-	}
-	writeJSONStatus(w, http.StatusOK, map[string]any{
-		"code": 200, "status": "success",
-		"data": map[string]any{"ok": true, "sysUpTime": fmt.Sprintf("%v", res.Variables[0].Value)},
-	})
 }

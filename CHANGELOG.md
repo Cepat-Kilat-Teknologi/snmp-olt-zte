@@ -18,6 +18,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one startup warning). Invalid `TRAP_ALLOWED_SOURCES` entries fail startup.
   Dropped traps increment `snmp_traps_dropped_total{reason=...}` and log a
   warning without the community string.
+- Closed SSRF and error-leakage issues in `POST /api/v1/test`:
+  - In per-tenant mode (`API_USERS`), non-admin principals now receive `403 Forbidden`
+    using the standard error envelope (`FORBIDDEN`); legacy single-key and open modes
+    are unchanged.
+  - The target host is resolved once and every resolved address is checked before
+    connecting directly to the validated IP (preventing DNS rebinding). Loopback,
+    unspecified, link-local unicast/multicast (including `169.254.169.254`),
+    multicast, broadcast, `fd00:ec2::254`, and IPv4-mapped IPv6 equivalents are
+    rejected with `400`, while RFC1918 and ULA unicast targets remain allowed.
+  - Added optional `SNMP_TEST_ALLOWED_CIDRS` (comma-separated CIDRs); when set,
+    every resolved address must also match one of the configured CIDRs or the
+    request is rejected with `400`. Malformed entries fail startup.
+  - Validated target port range `1-65535` (default `161`).
+  - Failed probes now return `502` with a generic `message` while logging the
+    underlying error with zap (never logging SNMP community strings).
 - Webhook logs no longer contain the webhook URL path. Telegram, Discord and
   Slack URLs carry the credential there, and it was logged on every successful
   send and every network error. Only the scheme and host are logged now.

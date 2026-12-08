@@ -121,6 +121,12 @@ OLT_PONS_PER_BOARD=16
 # only. From a trusted peer the XFF chain is walked right to left to the first
 # hop that is not a trusted proxy. A malformed entry fails startup.
 # RATE_LIMIT_TRUSTED_PROXIES=10.42.0.0/16
+
+# Optional CIDR allowlist for POST /api/v1/test (comma-separated CIDRs).
+# Loopback, unspecified, link-local, multicast, broadcast, and fd00:ec2::254
+# are always rejected; when set, every resolved address must also match one of
+# these CIDRs. A malformed entry fails startup.
+# SNMP_TEST_ALLOWED_CIDRS=192.0.2.0/24,198.51.100.0/24
 ```
 
 > The full, annotated variable reference lives in `.env.example` (includes the

@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -181,69 +180,6 @@ func TestWebhookNotifyHandler_Sends(t *testing.T) {
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "notification sent") {
 		t.Fatalf("enabled notify: status=%d body=%s", rr.Code, rr.Body.String())
 	}
-}
-
-// --- snmpTestHandler ---
-
-func TestSnmpTestHandler_BadJSON(t *testing.T) {
-	req := httptest.NewRequest("POST", "/api/v1/test", strings.NewReader("not json"))
-	rr := httptest.NewRecorder()
-	snmpTestHandler(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("bad json: status=%d want 400", rr.Code)
-	}
-}
-
-func TestSnmpTestHandler_MissingFields(t *testing.T) {
-	req := httptest.NewRequest("POST", "/api/v1/test", strings.NewReader(`{"host":"","community":""}`))
-	rr := httptest.NewRecorder()
-	snmpTestHandler(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("missing fields: status=%d want 400", rr.Code)
-	}
-}
-
-func TestSnmpTestHandler_SetupFailure(t *testing.T) {
-	// Invalid host makes SetupSnmpConnectionWith fail (Connect error) -> 502.
-	req := httptest.NewRequest("POST", "/api/v1/test",
-		strings.NewReader(`{"host":"invalid-host-!@#","community":"public"}`))
-	rr := httptest.NewRecorder()
-	snmpTestHandler(rr, req)
-	if rr.Code != http.StatusBadGateway {
-		t.Fatalf("setup failure: status=%d want 502", rr.Code)
-	}
-}
-
-func TestSnmpTestHandler_GetFailure(t *testing.T) {
-	// A bound but silent UDP socket: Connect succeeds (default port branch via
-	// port omitted -> 161 would fail; supply the real port), but Get times out ->
-	// 502. Use short retries via env to keep the test fast.
-	t.Setenv("SNMP_TIMEOUT_SECONDS", "1")
-	t.Setenv("SNMP_RETRIES", "0")
-
-	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("udp: %v", err)
-	}
-	defer func() { _ = udp.Close() }()
-	addr := udp.LocalAddr().(*net.UDPAddr)
-
-	body := `{"host":"127.0.0.1","port":` + itoa(addr.Port) + `,"community":"public"}`
-	req := httptest.NewRequest("POST", "/api/v1/test", strings.NewReader(body))
-	rr := httptest.NewRecorder()
-	snmpTestHandler(rr, req)
-	if rr.Code != http.StatusBadGateway {
-		t.Fatalf("get failure: status=%d want 502", rr.Code)
-	}
-}
-
-func itoa(i int) string {
-	return strings.TrimSpace(jsonInt(i))
-}
-
-func jsonInt(i int) string {
-	b, _ := json.Marshal(i)
-	return string(b)
 }
 
 func TestWebhookRefresher_HotReloadAndSteadyState(t *testing.T) {

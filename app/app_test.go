@@ -216,6 +216,17 @@ func TestApp_Start_TrapBindFailureContinuesHTTP(t *testing.T) {
 	}
 }
 
+func TestApp_Start_MalformedSNMPTestAllowedCIDRs(t *testing.T) {
+	t.Setenv("SNMP_HOST", "192.0.2.1")
+	t.Setenv("SNMP_COMMUNITY", "public")
+	t.Setenv("SNMP_TEST_ALLOWED_CIDRS", "192.0.2.0/33")
+
+	err := New().Start(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "SNMP_TEST_ALLOWED_CIDRS") {
+		t.Fatalf("Start() error = %v, want SNMP_TEST_ALLOWED_CIDRS error", err)
+	}
+}
+
 func TestApp_Start_SNMPSetupFailure(t *testing.T) {
 	// Use miniredis for a working Redis, but invalid SNMP host to trigger SNMP failure
 	mr, err := miniredis.Run()
