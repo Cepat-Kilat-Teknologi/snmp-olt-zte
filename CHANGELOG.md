@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Raised the server write timeout from 30s to 95s so that it exceeds the 90s
+  request timeout. Slow cold-cache queries are no longer cut off at 30s.
+
 ### Security
 - Moved the runtime image to distroless Debian 13 to pick up updated
   `ca-certificates` and `tzdata` packages.
