@@ -133,6 +133,17 @@ potentially stale cache.
 - **On flush:** Each ONU is re-verified again. Recovered ONUs are skipped.
 - **Result:** Zero false alarms for ONUs that recover before flush.
 
+### Failed Status Checks
+
+When the OLT does not answer, the alarm stays queued and is checked again on the
+next flush. It is sent only after the status is confirmed.
+
+- A trap whose first check fails waits in the CRITICAL queue as `Offline`. This
+  needs `TRAP_CRITICAL_INTERVAL` above 0.
+- A flush stops after 3 failed checks in a row and continues on the next one.
+- An alarm whose checks keep failing for 24 hours is dropped with a warning.
+- If the confirmed status has another severity, the alarm moves to that queue.
+
 ### Multi-Platform Formatter
 
 Auto-detect platform dari URL, override via `TRAP_WEBHOOK_TYPE`:

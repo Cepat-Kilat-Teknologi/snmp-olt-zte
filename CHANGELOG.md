@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cached ONU list, so it could queue a power alert for an ONU that had just
   gone offline. That removed the offline alarm, and nothing was sent. A power
   alert no longer replaces a queued status alarm for the same ONU.
+- **Alarms were lost when the OLT did not answer SNMP.** A failed status check,
+  on trap receive or on flush, dropped the alarm. An unreadable status counted
+  as "Online". With batching enabled, these alarms now stay queued and are
+  checked again on the next flush, for up to 24 hours. A flush stops after 3
+  failed checks in a row. An alarm whose severity changed moves to the matching
+  queue instead of being dropped.
 - CI image builds now pass `APP_VERSION`, `APP_COMMIT` and `APP_BUILD_TIME`
   to the Dockerfile, so images report the tag (tag builds) or the short SHA
   (main builds) instead of `dev`.

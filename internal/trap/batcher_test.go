@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/errors"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
 )
 
@@ -790,5 +791,154 @@ func TestBatcher_Add_DisabledQueueDoesNotBlockPowerAlert(t *testing.T) {
 
 	if len(b.groups[SeverityMedium]) != 1 {
 		t.Error("a queue that is never flushed blocked the power alert")
+	}
+}
+
+// countingWebhook returns a client for a server that answers with the status
+// stored in code, and a counter of the requests it received.
+func countingWebhook(t *testing.T, code *atomic.Int32) (*WebhookClient, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(int(code.Load()))
+	}))
+	t.Cleanup(server.Close)
+	return NewWebhookClient(server.URL, 0, 5, &GenericFormatter{}), &calls
+}
+
+// funcFetcher lets a test decide the result of every status check.
+type funcFetcher func(onuID int) (model.ONUCustomerInfo, error)
+
+func (f funcFetcher) GetByBoardIDPonIDAndOnuID(_ context.Context, _, _, onuID int) (model.ONUCustomerInfo, error) {
+	return f(onuID)
+}
+
+func (f funcFetcher) InvalidateONUCache(context.Context, int, int, int) error { return nil }
+
+func TestBatcher_FailedCheck_RetriesOnNextFlush(t *testing.T) {
+	for name, failed := range map[string]mockONUDetailFetcher{
+		"SNMP error":        {err: context.DeadlineExceeded},
+		"status unreadable": {result: model.ONUCustomerInfo{ID: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var code atomic.Int32
+			code.Store(http.StatusOK)
+			webhook, calls := countingWebhook(t, &code)
+			fetcher := failed
+			b := NewBatcher(webhook, &fetcher, map[Severity]time.Duration{SeverityCritical: time.Hour})
+
+			b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LOS"})
+			b.flushSeverity(SeverityCritical)
+			if calls.Load() != 0 {
+				t.Fatal("an unconfirmed alarm was sent")
+			}
+
+			fetcher = mockONUDetailFetcher{result: model.ONUCustomerInfo{ID: 1, Status: "LOS"}}
+			b.flushSeverity(SeverityCritical)
+			b.flushSeverity(SeverityCritical)
+			if calls.Load() != 1 {
+				t.Errorf("expected exactly 1 alarm after the OLT answered, got %d", calls.Load())
+			}
+		})
+	}
+}
+
+func TestBatcher_FailedCheck_DropsWhenRetryCannotHelp(t *testing.T) {
+	expired := time.Now().Add(-maxUnverifiedAge)
+	for name, tc := range map[string]struct {
+		err   error
+		since time.Time
+	}{
+		"unconfigured board": {err: apperrors.NewConfigError("invalid board/pon combination", nil)},
+		"failing for 24h":    {err: context.DeadlineExceeded, since: expired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := NewBatcher(nil, &mockONUDetailFetcher{err: tc.err}, map[Severity]time.Duration{SeverityCritical: time.Hour})
+			b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LOS"})
+			b.groups[SeverityCritical]["1-1-1"].unverifiedSince = tc.since
+
+			b.flushSeverity(SeverityCritical)
+
+			if len(b.groups[SeverityCritical]) != 0 {
+				t.Error("expected the alarm to be dropped")
+			}
+		})
+	}
+}
+
+func TestBatcher_FailedCheck_StopsFlushEarly(t *testing.T) {
+	checks := 0
+	fetcher := funcFetcher(func(int) (model.ONUCustomerInfo, error) {
+		checks++
+		return model.ONUCustomerInfo{}, context.DeadlineExceeded
+	})
+	b := NewBatcher(nil, fetcher, map[Severity]time.Duration{SeverityCritical: time.Hour})
+	for id := 1; id <= 20; id++ {
+		b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: id, EventType: "LOS"})
+	}
+
+	b.flushSeverity(SeverityCritical)
+
+	if checks != maxConsecutiveVerifyFailures {
+		t.Errorf("expected %d checks, got %d", maxConsecutiveVerifyFailures, checks)
+	}
+	if len(b.groups[SeverityCritical]) != 20 {
+		t.Errorf("expected all 20 alarms to stay queued, got %d", len(b.groups[SeverityCritical]))
+	}
+}
+
+func TestBatcher_SeverityChanged_MovesAlarm(t *testing.T) {
+	fetcher := &mockONUDetailFetcher{result: model.ONUCustomerInfo{ID: 1, Status: "Dying Gasp"}}
+	b := NewBatcher(nil, fetcher, map[Severity]time.Duration{SeverityCritical: time.Hour, SeverityLow: time.Hour})
+
+	b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LOS"})
+	b.flushSeverity(SeverityCritical)
+
+	if len(b.groups[SeverityCritical]) != 0 {
+		t.Error("expected the alarm to leave CRITICAL")
+	}
+	if entry := b.groups[SeverityLow]["1-1-1"]; entry == nil || entry.event.EventType != "DyingGasp" {
+		t.Errorf("expected a DyingGasp alarm in LOW, got %+v", entry)
+	}
+}
+
+func TestBatcher_RecoveredCheck_KeepsNewerEvent(t *testing.T) {
+	var b *Batcher
+	los := model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LOS"}
+	fetcher := funcFetcher(func(int) (model.ONUCustomerInfo, error) {
+		b.Add(los) // the ONU drops again while the flush reads "Online"
+		return model.ONUCustomerInfo{ID: 1, Status: "Online"}, nil
+	})
+	b = NewBatcher(nil, fetcher, map[Severity]time.Duration{SeverityCritical: time.Hour})
+
+	b.Add(los)
+	b.flushSeverity(SeverityCritical)
+
+	if len(b.groups[SeverityCritical]) != 1 {
+		t.Error("the newer alarm was removed by an older check")
+	}
+}
+
+func TestBatcher_AddUnverified(t *testing.T) {
+	event := model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "StatusChange"}
+
+	b := NewBatcher(nil, nil, map[Severity]time.Duration{SeverityCritical: time.Hour, SeverityLow: time.Hour})
+	b.AddUnverified(event)
+	if entry := b.groups[SeverityCritical]["1-1-1"]; entry == nil || entry.event.EventType != "Offline" {
+		t.Errorf("expected an Offline alarm in CRITICAL, got %+v", entry)
+	}
+
+	b = NewBatcher(nil, nil, map[Severity]time.Duration{SeverityCritical: time.Hour, SeverityLow: time.Hour})
+	b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "DyingGasp"})
+	b.AddUnverified(event)
+	if len(b.groups[SeverityLow]) != 1 || len(b.groups[SeverityCritical]) != 0 {
+		t.Error("a queued alarm was replaced by an unverified one")
+	}
+
+	b = NewBatcher(nil, nil, map[Severity]time.Duration{SeverityLow: time.Hour})
+	b.AddUnverified(event)
+	if len(b.groups[SeverityCritical]) != 0 {
+		t.Error("queued into a CRITICAL queue that is never flushed")
 	}
 }

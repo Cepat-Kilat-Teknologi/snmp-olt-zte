@@ -70,7 +70,13 @@ func (h *Handler) HandleEvent(event model.TrapEvent) {
 		_ = h.onuFetcher.InvalidateONUCache(ctx, event.Board, event.PON, event.OnuID)
 
 		detail, err := h.onuFetcher.GetByBoardIDPonIDAndOnuID(ctx, event.Board, event.PON, event.OnuID)
+		if err == nil && detail.ID != 0 && detail.Status == "" {
+			err = errStatusUnavailable
+		}
 		if err != nil {
+			if h.batcher != nil && canRetryVerification(err) {
+				h.batcher.AddUnverified(event)
+			}
 			logger.Warn("trap_status_verification_failed",
 				zap.Error(err),
 				zap.Int("board", event.Board),
