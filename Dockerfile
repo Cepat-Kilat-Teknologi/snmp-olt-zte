@@ -6,7 +6,7 @@ ARG APP_COMMIT=none
 ARG APP_BUILD_TIME=unknown
 
 # Development stage with hot reload
-FROM golang:1.26.11-alpine AS dev
+FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS dev
 
 # Install air for hot reload
 RUN go install github.com/air-verse/air@latest
@@ -43,7 +43,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     ./cmd/healthcheck
 
 # Production stage - minimal distroless image
-FROM gcr.io/distroless/static-debian12 AS prod
+FROM gcr.io/distroless/static-debian12:latest@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2 AS prod
 
 ARG APP_VERSION
 
