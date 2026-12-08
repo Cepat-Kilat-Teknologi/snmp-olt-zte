@@ -86,6 +86,10 @@ func TestErrorType_Constants(t *testing.T) {
 		t.Errorf("Expected ErrorTypeUnauthorized to be 'UNAUTHORIZED', got '%s'", ErrorTypeUnauthorized)
 	}
 
+	if ErrorTypeForbidden != "FORBIDDEN" {
+		t.Errorf("Expected ErrorTypeForbidden to be 'FORBIDDEN', got '%s'", ErrorTypeForbidden)
+	}
+
 	if ErrorTypeServiceUnavailable != "SERVICE_UNAVAILABLE" {
 		t.Errorf("Expected ErrorTypeServiceUnavailable to be 'SERVICE_UNAVAILABLE', got '%s'", ErrorTypeServiceUnavailable)
 	}
@@ -97,6 +101,16 @@ func TestNewUnauthorizedError(t *testing.T) {
 		t.Errorf("Type = %s, want UNAUTHORIZED", err.Type)
 	}
 	if err.Message != "invalid or missing API key" {
+		t.Errorf("Message = %q", err.Message)
+	}
+}
+
+func TestNewForbiddenError(t *testing.T) {
+	err := NewForbiddenError("admin role required")
+	if err.Type != ErrorTypeForbidden {
+		t.Errorf("Type = %s, want FORBIDDEN", err.Type)
+	}
+	if err.Message != "admin role required" {
 		t.Errorf("Message = %q", err.Message)
 	}
 }

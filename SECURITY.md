@@ -369,6 +369,13 @@ The audit `ip` is the TCP peer address unless the peer is listed in
 `X-Forwarded-For` (walked right to left to the first untrusted hop) and `X-Real-IP` read.
 Leave it empty unless a proxy you control fronts the service.
 
+### Ad-Hoc SNMP Probe Hardening (`POST /api/v1/test`)
+
+- When `API_USERS` is enabled, `POST /api/v1/test` requires an `admin` principal (`403 Forbidden` otherwise).
+- Targets are resolved once and connected by validated IP to prevent DNS rebinding. Loopback, unspecified, link-local unicast/multicast (including `169.254.169.254`), multicast, broadcast, `fd00:ec2::254`, and IPv4-mapped IPv6 equivalents are rejected (`400`).
+- Set `SNMP_TEST_ALLOWED_CIDRS` (comma-separated CIDRs, e.g., `192.0.2.0/24`) to restrict targets to your OLT management subnets; invalid CIDRs fail startup.
+- Probe failures return `502` with a generic error message; underlying transport errors are logged server-side without SNMP community strings.
+
 **Do not log:**
 - SNMP community strings
 - Redis passwords
