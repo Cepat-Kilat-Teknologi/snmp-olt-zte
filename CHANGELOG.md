@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Moved the runtime image to distroless Debian 13 to pick up updated
+  `ca-certificates` and `tzdata` packages.
 - `SNMP_MAX_REPETITIONS` above the 32-bit range now falls back to the default
   instead of wrapping around, which could yield 0 and hang GETBULK.
 - Incoming SNMP traps are now authenticated before processing. A trap is
