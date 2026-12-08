@@ -9,12 +9,12 @@ import (
 	"sync/atomic"
 )
 
-// auditTrusted is the trusted set the audit log uses, installed once at
-// startup by SetTrustedProxies. Unset trusts nobody.
+// auditTrusted is the trusted proxy set used by the audit log and IP-keyed
+// rate limiter, installed once at startup by SetTrustedProxies. Unset trusts nobody.
 var auditTrusted atomic.Pointer[TrustedProxies]
 
-// SetTrustedProxies installs the peers whose X-Forwarded-For / X-Real-IP the
-// audit log honors (RATE_LIMIT_TRUSTED_PROXIES).
+// SetTrustedProxies installs the peers whose X-Forwarded-For / X-Real-IP are
+// honored by the audit log and rate limiter (RATE_LIMIT_TRUSTED_PROXIES).
 func SetTrustedProxies(t *TrustedProxies) {
 	auditTrusted.Store(t)
 }

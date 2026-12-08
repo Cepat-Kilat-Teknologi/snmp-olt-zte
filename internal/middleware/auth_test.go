@@ -44,6 +44,13 @@ func TestAPIKeyAuth(t *testing.T) {
 			expectedBody:   `"error_code":"UNAUTHORIZED"`,
 		},
 		{
+			name:           "same-length invalid API key - 401",
+			apiKeyEnv:      "test-secret-key",
+			headerKey:      "test-secret-kex",
+			expectedStatus: http.StatusUnauthorized,
+			expectedBody:   `"error_code":"UNAUTHORIZED"`,
+		},
+		{
 			name:           "missing API key header - 401",
 			apiKeyEnv:      "test-secret-key",
 			headerKey:      "",
@@ -161,6 +168,101 @@ func TestAuthenticator_LegacyKey(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Errorf("open mode: status=%d, want 200", rr.Code)
 	}
+}
+
+func TestAuthenticator_EdgeCases(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	t.Run("non-nil empty users map rejects all requests", func(t *testing.T) {
+		h := Authenticator(map[string]reqctx.Principal{}, "legacy-ignored")(ok)
+		for _, key := range []string{"", "legacy-ignored", "other"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+			if key != "" {
+				req.Header.Set("X-API-Key", key)
+			}
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != http.StatusUnauthorized {
+				t.Errorf("key %q: status=%d, want 401", key, rr.Code)
+			}
+		}
+	})
+
+	t.Run("users snapshot ignores later map mutation and rejects empty key", func(t *testing.T) {
+		users := map[string]reqctx.Principal{
+			"":     {UserID: 99},
+			"key1": {UserID: 1},
+			"key2": {UserID: 2},
+			"key3": {Admin: true},
+		}
+		h := Authenticator(users, "legacy-ignored")(ok)
+		users["injected"] = reqctx.Principal{Admin: true}
+		delete(users, "key1")
+
+		for _, tc := range []struct {
+			key  string
+			want int
+		}{
+			{"key1", http.StatusOK},
+			{"key2", http.StatusOK},
+			{"key3", http.StatusOK},
+			{"injected", http.StatusUnauthorized},
+			{"legacy-ignored", http.StatusUnauthorized},
+			{"", http.StatusUnauthorized},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
+			if tc.key != "" {
+				req.Header.Set("X-API-Key", tc.key)
+			}
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != tc.want {
+				t.Errorf("key %q: status=%d, want %d", tc.key, rr.Code, tc.want)
+			}
+		}
+	})
+}
+
+func TestAPIKeyMatcher_MatchConfiguredKey(t *testing.T) {
+	t.Run("per-user mode matches only configured API_USERS", func(t *testing.T) {
+		m := newAPIKeyMatcher(map[string]reqctx.Principal{
+			"key-alpha": {UserID: 1},
+			"key-bravo": {UserID: 2},
+		}, "legacy-key")
+
+		if k, ok := m.matchConfiguredKey("key-alpha"); !ok || k != "key-alpha" {
+			t.Errorf("key-alpha: got (%q, %v), want (key-alpha, true)", k, ok)
+		}
+		if k, ok := m.matchConfiguredKey("key-bravo"); !ok || k != "key-bravo" {
+			t.Errorf("key-bravo: got (%q, %v), want (key-bravo, true)", k, ok)
+		}
+		for _, bad := range []string{"", "legacy-key", "unknown"} {
+			if k, ok := m.matchConfiguredKey(bad); ok || k != "" {
+				t.Errorf("%q: got (%q, %v), want (\"\", false)", bad, k, ok)
+			}
+		}
+	})
+
+	t.Run("legacy mode matches only API_KEY", func(t *testing.T) {
+		m := newAPIKeyMatcher(nil, "legacy-secret")
+		if k, ok := m.matchConfiguredKey("legacy-secret"); !ok || k != "legacy-secret" {
+			t.Errorf("legacy-secret: got (%q, %v), want (legacy-secret, true)", k, ok)
+		}
+		for _, bad := range []string{"", "wrong", "legacy-secreX"} {
+			if k, ok := m.matchConfiguredKey(bad); ok || k != "" {
+				t.Errorf("%q: got (%q, %v), want (\"\", false)", bad, k, ok)
+			}
+		}
+	})
+
+	t.Run("open mode matches nothing", func(t *testing.T) {
+		m := newAPIKeyMatcher(nil, "")
+		for _, val := range []string{"", "any-key"} {
+			if k, ok := m.matchConfiguredKey(val); ok || k != "" {
+				t.Errorf("%q: got (%q, %v), want (\"\", false)", val, k, ok)
+			}
+		}
+	})
 }
 
 func TestRequireOLTOwner(t *testing.T) {

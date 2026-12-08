@@ -374,19 +374,28 @@ curl -sS -H "X-API-Key: your-api-key" localhost:8081/api/v1/board/2/pon/7 | jq
 
 Without a valid API key, the server returns `401 Unauthorized`. If `API_KEY` is not set, authentication is disabled (backward compatible). Health check (`/health`) never requires authentication.
 
-## Client IP in Audit Logs
+## Rate Limiting and Client IP
 
-The audit log records the caller address in its `ip` field. `RATE_LIMIT_TRUSTED_PROXIES`
-(comma-separated IPs or CIDRs, default empty) controls where that address comes from:
+API endpoints are protected by a per-client token-bucket rate limiter (100 req/s, burst 200 per
+client) that runs after the request ID and security headers middleware. Health, readiness (`/health`, `/healthz`,
+`/ready`, `/readyz`), and `/metrics` are exempt.
 
-- Empty: the TCP peer address only. `X-Forwarded-For` and `X-Real-IP` are ignored, so a
-  caller cannot write its own audit IP.
+- **Client identity**: requests carrying a configured valid `X-API-Key` (`API_USERS` or legacy
+  `API_KEY`) are keyed by that API key; all other requests are keyed by client IP. Unknown or
+  rotating `X-API-Key` values fall back to the client IP and do not create new buckets.
+- **Bounded memory**: idle buckets are evicted inline after 5 minutes, and total tracked buckets
+  are capped so memory stays bounded without background goroutines.
+
+Both IP-keyed rate-limit buckets and the audit log `ip` field resolve the caller address using
+`RATE_LIMIT_TRUSTED_PROXIES` (comma-separated IPs or CIDRs, default empty):
+
+- Empty: the TCP peer address (`RemoteAddr`, port stripped) only. `X-Forwarded-For` and
+  `X-Real-IP` are ignored, so a caller cannot spoof its IP or bypass rate limiting.
 - The TCP peer is in the list: `X-Forwarded-For` is walked right to left and the first hop
   that is not a trusted proxy is the client. `X-Real-IP` is read only when
   `X-Forwarded-For` is absent.
 
-A malformed entry fails startup. In Kubernetes, set it to the cluster pod CIDR. The rate
-limiter is a single global bucket and does not use the client IP.
+A malformed entry fails startup. In Kubernetes, set it to the cluster pod CIDR.
 
 ## Ad-Hoc SNMP Probe (`POST /api/v1/test`)
 

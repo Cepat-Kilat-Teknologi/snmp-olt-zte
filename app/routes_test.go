@@ -12,6 +12,7 @@ import (
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/handler"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/health"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/reqctx"
 )
 
 // mockOnuUsecase for testing routes
@@ -349,6 +350,91 @@ func TestLoadRoutes_VersionHeadersPresent(t *testing.T) {
 	}
 	if rr.Header().Get("X-Build-Commit") == "" {
 		t.Error("Expected X-Build-Commit header")
+	}
+}
+
+func TestLoadRoutes_PerClientRateLimitAndOrdering(t *testing.T) {
+	users := map[string]reqctx.Principal{
+		"tenant-a": {UserID: 1},
+		"tenant-b": {UserID: 2},
+	}
+
+	h := handler.NewOnuHandler(okUsecase{&mockOnuUsecase{}})
+	reg := &OLTRegistry{
+		entries: map[string]*OLTEntry{
+			"c320": {UserID: 1, Handler: h, BoardPons: map[int]int{1: 16}},
+			"c300": {UserID: 2, Handler: h, BoardPons: map[int]int{1: 16}},
+		},
+		defaultOLT: "c320",
+	}
+
+	routers := []struct {
+		name   string
+		router http.Handler
+	}{
+		{
+			name: "loadRoutesMulti",
+			router: loadRoutesMulti([]oltRoute{
+				{id: "c320", userID: 1, handler: h, boardPons: map[int]int{1: 16}},
+				{id: "c300", userID: 2, handler: h, boardPons: map[int]int{1: 16}},
+			}, "c320", nil, users, ""),
+		},
+		{
+			name:   "loadRoutesWithRegistry",
+			router: loadRoutesWithRegistry(reg, nil, users, ""),
+		},
+	}
+
+	for _, tc := range routers {
+		t.Run(tc.name, func(t *testing.T) {
+			// Exhaust tenant-a's 200-request burst.
+			var limited *httptest.ResponseRecorder
+			for i := 0; i < 250; i++ {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/olt/c320/board/1/pon/1/", nil)
+				req.RemoteAddr = "192.0.2.10:12345"
+				req.Header.Set("X-API-Key", "tenant-a")
+				req.Header.Set("X-Request-ID", "trace-429")
+				rr := httptest.NewRecorder()
+				tc.router.ServeHTTP(rr, req)
+				if rr.Code == http.StatusTooManyRequests {
+					limited = rr
+					break
+				}
+			}
+			if limited == nil {
+				t.Fatal("expected tenant-a to hit 429 after exhausting burst")
+			}
+
+			// A rejected request still carries the request ID and security headers.
+			if got := limited.Header().Get("X-Request-ID"); got != "trace-429" {
+				t.Errorf("429 X-Request-ID = %q, want trace-429", got)
+			}
+			if got := limited.Header().Get("X-Frame-Options"); got == "" {
+				t.Error("429 should carry security headers")
+			}
+
+			// Tenant B from the same IP is isolated and unaffected.
+			reqB := httptest.NewRequest(http.MethodGet, "/api/v1/olt/c300/board/1/pon/1/", nil)
+			reqB.RemoteAddr = "192.0.2.10:12346"
+			reqB.Header.Set("X-API-Key", "tenant-b")
+			rrB := httptest.NewRecorder()
+			tc.router.ServeHTTP(rrB, reqB)
+			if rrB.Code != http.StatusOK {
+				t.Errorf("tenant-b status = %d, want 200", rrB.Code)
+			}
+
+			// Health, readiness, and metrics remain exempt even from the limited client.
+			for _, path := range []string{"/health", "/healthz", "/readyz", "/metrics"} {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.RemoteAddr = "192.0.2.10:12347"
+				req.Header.Set("X-API-Key", "tenant-a")
+				rr := httptest.NewRecorder()
+				tc.router.ServeHTTP(rr, req)
+				if rr.Code != http.StatusOK {
+					t.Errorf("%s status = %d, want 200", path, rr.Code)
+				}
+			}
+		})
 	}
 }
 
