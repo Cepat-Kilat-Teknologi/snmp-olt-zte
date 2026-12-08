@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- `SNMP_MAX_REPETITIONS` above the 32-bit range now falls back to the default
+  instead of wrapping around, which could yield 0 and hang GETBULK.
 - Webhook logs no longer contain the webhook URL path. Telegram, Discord and
   Slack URLs carry the credential there, and it was logged on every successful
   send and every network error. Only the scheme and host are logged now.

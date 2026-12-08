@@ -45,6 +45,7 @@ func TestSnmpMaxRepetitions(t *testing.T) {
 		{"zero falls back", true, "0", DefaultMaxRepetitions},
 		{"non-numeric falls back", true, "abc", DefaultMaxRepetitions},
 		{"negative falls back", true, "-5", DefaultMaxRepetitions},
+		{"wraps to zero as uint32", true, "4294967296", DefaultMaxRepetitions},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
