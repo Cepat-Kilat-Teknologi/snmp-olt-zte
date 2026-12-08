@@ -48,10 +48,20 @@ func New(page, pageSize, total int) *Pages {
 
 // GetPaginationParametersFromRequest extracts pagination parameters from the HTTP request
 // It parses 'page' and 'limit' query parameters, providing default values if missing or invalid.
+// The result is always in range: page >= 1 and 1 <= pageSize <= MaxPageSize.
 func GetPaginationParametersFromRequest(r *http.Request) (pageIndex, pageSize int) {
 	pageIndex = parseInt(r.URL.Query().Get(PageVar), 1)                  // Parse page number, default to 1
 	pageSize = parseInt(r.URL.Query().Get(PageSizeVar), DefaultPageSize) // Parse page size, default to 10
-	return pageIndex, pageSize                                           // Return extracted values
+	if pageIndex < 1 {
+		pageIndex = 1
+	}
+	if pageSize < 1 {
+		pageSize = DefaultPageSize
+	}
+	if pageSize > MaxPageSize {
+		pageSize = MaxPageSize
+	}
+	return pageIndex, pageSize
 }
 
 // parseInt is a helper function to parse string to int with a default value

@@ -44,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marked them as notified, before sending them. They now stay queued until the
   webhook answers 2xx and are retried on the next flush after a network error,
   5xx, 408 or 429. Other 4xx responses drop the batch with an error log.
+- Paginated ONU list: `page=0`, a negative `page` or `limit`, or a huge `page`
+  no longer panics. `page` is clamped to 1 or more and `limit` to 1..100, as
+  the OpenAPI spec states. An SNMP failure now returns an error instead of
+  `404 ONU data not found`.
 - CI image builds now pass `APP_VERSION`, `APP_COMMIT` and `APP_BUILD_TIME`
   to the Dockerfile, so images report the tag (tag builds) or the short SHA
   (main builds) instead of `dev`.
