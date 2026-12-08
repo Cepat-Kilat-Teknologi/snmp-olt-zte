@@ -51,11 +51,20 @@ func onuKey(event model.TrapEvent) string {
 
 // Add queues an event for batched sending, deduplicating by board/pon/onu.
 // An ONU can only exist in one severity queue — adding removes from others.
+// The exception is an RX power alert: it never replaces a queued status alarm,
+// because the power monitor reads a cached list that can predate the outage.
 func (b *Batcher) Add(event model.TrapEvent) {
 	sev := eventSeverity(event.EventType)
 	key := onuKey(event)
 
 	b.mu.Lock()
+	if sev == SeverityMedium && b.hasStatusAlarm(key) {
+		b.mu.Unlock()
+		logger.Debug("batcher_power_alert_skipped_status_alarm_queued",
+			zap.String("event_type", event.EventType),
+			zap.String("onu_key", key))
+		return
+	}
 	for s := range b.groups {
 		if s != sev {
 			delete(b.groups[s], key)
@@ -77,6 +86,19 @@ func (b *Batcher) Add(event model.TrapEvent) {
 		zap.String("severity", severityLabel(sev)),
 		zap.String("onu_key", key),
 		zap.Int("queue_size", count))
+}
+
+// hasStatusAlarm reports whether a status alarm for the ONU is waiting in a
+// queue that gets flushed. Queues without an interval are ignored: their
+// entries are never sent or re-verified.
+// The caller must hold b.mu.
+func (b *Batcher) hasStatusAlarm(key string) bool {
+	for _, sev := range []Severity{SeverityCritical, SeverityHigh, SeverityLow} {
+		if _, ok := b.groups[sev][key]; ok && b.intervals[sev] > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Remove deletes an ONU from all severity queues (e.g. when ONU comes back online).

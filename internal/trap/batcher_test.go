@@ -749,3 +749,46 @@ func TestBatcher_ZeroIntervalSkipped(t *testing.T) {
 		_ = b.Close()
 	}
 }
+
+func TestBatcher_Add_PowerAlertKeepsStatusAlarm(t *testing.T) {
+	for _, statusEvent := range []string{"LOS", "Logging", "DyingGasp"} {
+		t.Run(statusEvent, func(t *testing.T) {
+			sev := eventSeverity(statusEvent)
+			b := NewBatcher(nil, nil, map[Severity]time.Duration{sev: time.Hour, SeverityMedium: time.Hour})
+
+			b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: statusEvent})
+			b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LowRxPower"})
+			b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 2, EventType: "LowRxPower"})
+
+			if len(b.groups[sev]) != 1 {
+				t.Errorf("%s alarm was replaced by a power alert", statusEvent)
+			}
+			if len(b.groups[SeverityMedium]) != 1 {
+				t.Errorf("expected only the other ONU in MEDIUM, got %d", len(b.groups[SeverityMedium]))
+			}
+		})
+	}
+}
+
+func TestBatcher_Add_StatusAlarmReplacesPowerAlert(t *testing.T) {
+	b := NewBatcher(nil, nil, map[Severity]time.Duration{SeverityCritical: time.Hour, SeverityMedium: time.Hour})
+
+	b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LowRxPower"})
+	b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LOS"})
+
+	if len(b.groups[SeverityCritical]) != 1 || len(b.groups[SeverityMedium]) != 0 {
+		t.Errorf("expected the alarm to move to CRITICAL, got critical=%d medium=%d",
+			len(b.groups[SeverityCritical]), len(b.groups[SeverityMedium]))
+	}
+}
+
+func TestBatcher_Add_DisabledQueueDoesNotBlockPowerAlert(t *testing.T) {
+	b := NewBatcher(nil, nil, map[Severity]time.Duration{SeverityMedium: time.Hour})
+
+	b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "DyingGasp"})
+	b.Add(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "LowRxPower"})
+
+	if len(b.groups[SeverityMedium]) != 1 {
+		t.Error("a queue that is never flushed blocked the power alert")
+	}
+}
