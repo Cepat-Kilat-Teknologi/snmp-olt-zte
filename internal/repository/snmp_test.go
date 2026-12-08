@@ -1,7 +1,10 @@
 package repository
 
 import (
+	"context"
+	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,7 +107,7 @@ func TestSnmpRepository_Get_NoConnection(t *testing.T) {
 
 	oids := []string{"1.3.6.1.2.1.1.1.0"}
 
-	result, err := repo.Get(oids)
+	result, err := repo.Get(context.Background(), oids)
 
 	// Should get an error because the connection was never established
 	if err == nil {
@@ -127,7 +130,7 @@ func TestSnmpRepository_Ping_NoConnection(t *testing.T) {
 	conn := newTestConn("invalid-host-that-does-not-exist", "public", 161)
 	repo := NewPonRepository(conn)
 
-	if err := repo.Ping(); err == nil {
+	if err := repo.Ping(context.Background()); err == nil {
 		t.Error("Expected non-nil error from Ping() on unconnected SNMP instance")
 	}
 }
@@ -137,7 +140,7 @@ func TestSnmpRepository_Get_EmptyOIDs(t *testing.T) {
 	repo := NewPonRepository(conn)
 
 	// Try with empty OID list
-	result, err := repo.Get([]string{})
+	result, err := repo.Get(context.Background(), []string{})
 
 	// Will fail due to no connection
 	if err == nil {
@@ -161,7 +164,7 @@ func TestSnmpRepository_Walk_NoConnection(t *testing.T) {
 		return nil
 	}
 
-	err := repo.Walk(oid, walkFunc)
+	err := repo.Walk(context.Background(), oid, walkFunc)
 
 	// Should get an error because the connection was never established
 	if err == nil {
@@ -185,7 +188,7 @@ func TestSnmpRepository_Walk_ErrorPropagation(t *testing.T) {
 		return nil
 	}
 
-	err := repo.Walk(oid, walkFunc)
+	err := repo.Walk(context.Background(), oid, walkFunc)
 
 	// Should get error since connection was never established
 	if err == nil {
@@ -205,7 +208,7 @@ func TestSnmpRepository_BulkWalk_NoConnection(t *testing.T) {
 		return nil
 	}
 
-	err := repo.BulkWalk(oid, walkFunc)
+	err := repo.BulkWalk(context.Background(), oid, walkFunc)
 
 	// Should get an error because the connection was never established
 	if err == nil {
@@ -229,7 +232,7 @@ func TestSnmpRepository_BulkWalk_ErrorPropagation(t *testing.T) {
 		return nil
 	}
 
-	err := repo.BulkWalk(oid, walkFunc)
+	err := repo.BulkWalk(context.Background(), oid, walkFunc)
 
 	// Should get error since connection was never established
 	if err == nil {
@@ -246,7 +249,7 @@ func TestSnmpRepository_BulkWalk_Success(t *testing.T) {
 		return nil
 	}
 
-	err := repo.BulkWalk(oid, walkFunc)
+	err := repo.BulkWalk(context.Background(), oid, walkFunc)
 
 	// Will fail due to no connection, testing error handling
 	if err == nil {
@@ -266,9 +269,9 @@ func TestSnmpRepository_InterfaceCompliance(t *testing.T) {
 	// Verify interface methods exist by calling them
 	// We don't check for errors here as connection behavior can vary
 	// The main goal is to verify the interface is implemented correctly
-	_, _ = repo.Get([]string{"1.3.6.1.2.1.1.1.0"})
-	_ = repo.Walk("1.3.6.1", func(pdu gosnmp.SnmpPDU) error { return nil })
-	_ = repo.BulkWalk("1.3.6.1", func(pdu gosnmp.SnmpPDU) error { return nil })
+	_, _ = repo.Get(context.Background(), []string{"1.3.6.1.2.1.1.1.0"})
+	_ = repo.Walk(context.Background(), "1.3.6.1", func(pdu gosnmp.SnmpPDU) error { return nil })
+	_ = repo.BulkWalk(context.Background(), "1.3.6.1", func(pdu gosnmp.SnmpPDU) error { return nil })
 }
 
 func TestSnmpRepository_Get_MultipleOIDs(t *testing.T) {
@@ -282,7 +285,7 @@ func TestSnmpRepository_Get_MultipleOIDs(t *testing.T) {
 		"1.3.6.1.2.1.1.3.0",
 	}
 
-	result, err := repo.Get(oids)
+	result, err := repo.Get(context.Background(), oids)
 
 	// Will fail due to no connection
 	if err == nil {
@@ -343,7 +346,7 @@ func TestSnmpRepository_Get_Success(t *testing.T) {
 	repo := NewPonRepository(conn)
 
 	oids := []string{"1.3.6.1.2.1.1.1.0"}
-	_, err := repo.Get(oids)
+	_, err := repo.Get(context.Background(), oids)
 
 	// Will fail due to no connection, testing error handling
 	if err == nil {
@@ -360,7 +363,7 @@ func TestSnmpRepository_Walk_Success(t *testing.T) {
 		return nil
 	}
 
-	err := repo.Walk(oid, walkFunc)
+	err := repo.Walk(context.Background(), oid, walkFunc)
 
 	// Will fail due to no connection, testing error handling
 	if err == nil {
@@ -372,7 +375,7 @@ func TestSnmpRepository_Get_NilOIDs(t *testing.T) {
 	conn := newTestConn("localhost", "public", 161)
 	repo := NewPonRepository(conn)
 
-	_, err := repo.Get(nil)
+	_, err := repo.Get(context.Background(), nil)
 
 	// Should handle nil OIDs gracefully
 	if err == nil {
@@ -389,7 +392,7 @@ func TestSnmpRepository_Walk_CallbackError(t *testing.T) {
 		return nil
 	}
 
-	err := repo.Walk(oid, walkFunc)
+	err := repo.Walk(context.Background(), oid, walkFunc)
 
 	// Will error because connection was not established
 	if err == nil {
@@ -467,7 +470,7 @@ func TestSnmpRepository_Get_Connected(t *testing.T) {
 	defer func() { _ = conn.Conn.Close() }()
 
 	repo := NewPonRepository(conn)
-	result, err := repo.Get([]string{"1.3.6.1.2.1.1.1.0"})
+	result, err := repo.Get(context.Background(), []string{"1.3.6.1.2.1.1.1.0"})
 
 	// Fake agent responds with EndOfMibView — Get should succeed
 	_ = result
@@ -482,7 +485,7 @@ func TestSnmpRepository_Walk_Connected(t *testing.T) {
 	defer func() { _ = conn.Conn.Close() }()
 
 	repo := NewPonRepository(conn)
-	err := repo.Walk("1.3.6.1.2.1.1", func(pdu gosnmp.SnmpPDU) error {
+	err := repo.Walk(context.Background(), "1.3.6.1.2.1.1", func(pdu gosnmp.SnmpPDU) error {
 		return nil
 	})
 	_ = err
@@ -503,7 +506,7 @@ func TestSnmpRepository_BulkWalk_Connected(t *testing.T) {
 	defer func() { _ = conn.Conn.Close() }()
 
 	repo := NewPonRepository(conn)
-	err := repo.BulkWalk("1.3.6.1.2.1.1", func(pdu gosnmp.SnmpPDU) error {
+	err := repo.BulkWalk(context.Background(), "1.3.6.1.2.1.1", func(pdu gosnmp.SnmpPDU) error {
 		return nil
 	})
 	_ = err
@@ -612,10 +615,10 @@ func TestSnmpRepository_AcquireAfterClose(t *testing.T) {
 	// Close the pool first
 	repo.Close()
 
-	// acquire() must return (nil, false) on a closed pool
-	got, ok := snmpRepo.acquire()
-	if ok {
-		t.Error("Expected ok=false from acquire() after Close()")
+	// acquire() must return an error on a closed pool
+	got, err := snmpRepo.acquire(context.Background())
+	if err == nil {
+		t.Error("Expected error from acquire() after Close()")
 	}
 	if got != nil {
 		t.Error("Expected nil connection from acquire() after Close()")
@@ -660,7 +663,7 @@ func TestSnmpRepository_GetAfterClose(t *testing.T) {
 	repo := NewPonRepository(conn)
 	repo.Close()
 
-	result, err := repo.Get([]string{"1.3.6.1.2.1.1.3.0"})
+	result, err := repo.Get(context.Background(), []string{"1.3.6.1.2.1.1.3.0"})
 	if err == nil {
 		t.Fatal("Expected error from Get() after Close()")
 	}
@@ -678,7 +681,7 @@ func TestSnmpRepository_WalkAfterClose(t *testing.T) {
 	repo.Close()
 
 	called := false
-	err := repo.Walk("1.3.6.1.2.1.1", func(pdu gosnmp.SnmpPDU) error {
+	err := repo.Walk(context.Background(), "1.3.6.1.2.1.1", func(pdu gosnmp.SnmpPDU) error {
 		called = true
 		return nil
 	})
@@ -699,7 +702,7 @@ func TestSnmpRepository_BulkWalkAfterClose(t *testing.T) {
 	repo.Close()
 
 	called := false
-	err := repo.BulkWalk("1.3.6.1.2.1.1", func(pdu gosnmp.SnmpPDU) error {
+	err := repo.BulkWalk(context.Background(), "1.3.6.1.2.1.1", func(pdu gosnmp.SnmpPDU) error {
 		called = true
 		return nil
 	})
@@ -711,5 +714,435 @@ func TestSnmpRepository_BulkWalkAfterClose(t *testing.T) {
 	}
 	if err.Error() != "SNMP pool closed" {
 		t.Errorf("Expected 'SNMP pool closed' error, got: %s", err.Error())
+	}
+}
+
+// startControlledSNMPAgent runs a loopback UDP SNMP agent whose responses are
+// driven by a handler callback, allowing deterministic synchronization via channels.
+func startControlledSNMPAgent(
+	t *testing.T,
+	respond func(req *gosnmp.SnmpPacket) []gosnmp.SnmpPDU,
+) (net.PacketConn, uint16) {
+	t.Helper()
+	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to start UDP listener: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	go func() {
+		buf := make([]byte, 4096)
+		decoder := &gosnmp.GoSNMP{Version: gosnmp.Version2c, Community: "public"}
+		for {
+			n, remoteAddr, readErr := listener.ReadFrom(buf)
+			if readErr != nil {
+				return
+			}
+			decoded, decErr := decoder.SnmpDecodePacket(buf[:n])
+			if decErr != nil || decoded == nil {
+				continue
+			}
+			vars := respond(decoded)
+			if vars == nil {
+				continue
+			}
+			resp := &gosnmp.SnmpPacket{
+				Version:   gosnmp.Version2c,
+				Community: "public",
+				PDUType:   gosnmp.GetResponse,
+				RequestID: decoded.RequestID,
+				Variables: vars,
+			}
+			respBytes, marshalErr := resp.MarshalMsg()
+			if marshalErr != nil {
+				continue
+			}
+			_, _ = listener.WriteTo(respBytes, remoteAddr)
+		}
+	}()
+
+	addr := listener.LocalAddr().(*net.UDPAddr)
+	return listener, uint16(addr.Port)
+}
+
+func newSingleConnRepo(t *testing.T, port uint16, maxConcurrent int, useWalk bool) (*snmpRepository, *gosnmp.GoSNMP) {
+	t.Helper()
+	conn := &gosnmp.GoSNMP{
+		Target:         "127.0.0.1",
+		Port:           port,
+		Community:      "public",
+		Version:        gosnmp.Version2c,
+		Timeout:        5 * time.Second,
+		Retries:        0,
+		MaxRepetitions: 10,
+	}
+	if err := conn.Connect(); err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
+	pool := make(chan *gosnmp.GoSNMP, 1)
+	pool <- conn
+	repo := &snmpRepository{
+		pool:    pool,
+		sem:     make(chan struct{}, maxConcurrent),
+		useWalk: useWalk,
+	}
+	t.Cleanup(func() { repo.Close() })
+	return repo, conn
+}
+
+// waitCtx closes waiting on the nth Done call, which is when the code under
+// test has reached its nth blocking select.
+type waitCtx struct {
+	context.Context
+	calls   atomic.Int32
+	n       int32
+	waiting chan struct{}
+}
+
+func newWaitCtx(parent context.Context, n int32) *waitCtx {
+	return &waitCtx{Context: parent, n: n, waiting: make(chan struct{})}
+}
+
+func (c *waitCtx) Done() <-chan struct{} {
+	if c.calls.Add(1) == c.n {
+		close(c.waiting)
+	}
+	return c.Context.Done()
+}
+
+func TestSnmpRepository_SemaphoreWaitCanceled(t *testing.T) {
+	_, port := startControlledSNMPAgent(t, func(req *gosnmp.SnmpPacket) []gosnmp.SnmpPDU {
+		return []gosnmp.SnmpPDU{
+			{Name: ".1.3.6.1.2.1.1.3.0", Type: gosnmp.OctetString, Value: []byte("ok")},
+		}
+	})
+	repo, _ := newSingleConnRepo(t, port, 1, false)
+
+	// Saturate the concurrency semaphore.
+	repo.sem <- struct{}{}
+
+	ops := []struct {
+		name string
+		run  func(ctx context.Context) error
+	}{
+		{
+			name: "Get",
+			run: func(ctx context.Context) error {
+				_, err := repo.Get(ctx, []string{"1.3.6.1.2.1.1.3.0"})
+				return err
+			},
+		},
+		{
+			name: "Walk",
+			run: func(ctx context.Context) error {
+				return repo.Walk(ctx, "1.3.6.1.2.1.1", func(gosnmp.SnmpPDU) error { return nil })
+			},
+		},
+		{
+			name: "BulkWalk",
+			run: func(ctx context.Context) error {
+				return repo.BulkWalk(ctx, "1.3.6.1.2.1.1", func(gosnmp.SnmpPDU) error { return nil })
+			},
+		},
+		{
+			name: "Ping",
+			run: func(ctx context.Context) error {
+				return repo.Ping(ctx)
+			},
+		},
+	}
+
+	for _, tc := range ops {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, cancel := context.WithCancel(context.Background())
+			ctx := newWaitCtx(parent, 1)
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- tc.run(ctx)
+			}()
+			<-ctx.waiting
+			cancel()
+
+			select {
+			case err := <-errCh:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("err = %v, want wrapped context.Canceled", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("operation did not return on context cancel while waiting for semaphore")
+			}
+
+			if len(repo.pool) != 1 {
+				t.Fatalf("pool len = %d, want 1 (connection must not be taken or leaked)", len(repo.pool))
+			}
+		})
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := repo.acquireSem(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("acquireSem(canceled) = %v, want context.Canceled", err)
+	}
+
+	// Release the occupied slot and verify no slot or connection was leaked.
+	<-repo.sem
+	if len(repo.sem) != 0 {
+		t.Fatalf("semaphore len = %d, want 0", len(repo.sem))
+	}
+	if err := repo.Ping(context.Background()); err != nil {
+		t.Fatalf("subsequent Ping failed: %v", err)
+	}
+}
+
+func TestSnmpRepository_PoolWaitCanceled(t *testing.T) {
+	_, port := startControlledSNMPAgent(t, func(req *gosnmp.SnmpPacket) []gosnmp.SnmpPDU {
+		return []gosnmp.SnmpPDU{
+			{Name: ".1.3.6.1.2.1.1.3.0", Type: gosnmp.OctetString, Value: []byte("ok")},
+		}
+	})
+	repo, _ := newSingleConnRepo(t, port, 2, false)
+
+	// Drain the only connection so callers acquire a semaphore slot then block on pool.
+	held := <-repo.pool
+
+	ops := []struct {
+		name string
+		run  func(ctx context.Context) error
+	}{
+		{
+			name: "Get",
+			run: func(ctx context.Context) error {
+				_, err := repo.Get(ctx, []string{"1.3.6.1.2.1.1.3.0"})
+				return err
+			},
+		},
+		{
+			name: "Walk",
+			run: func(ctx context.Context) error {
+				return repo.Walk(ctx, "1.3.6.1.2.1.1", func(gosnmp.SnmpPDU) error { return nil })
+			},
+		},
+		{
+			name: "BulkWalk",
+			run: func(ctx context.Context) error {
+				return repo.BulkWalk(ctx, "1.3.6.1.2.1.1", func(gosnmp.SnmpPDU) error { return nil })
+			},
+		},
+	}
+
+	for _, tc := range ops {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, cancel := context.WithCancel(context.Background())
+			ctx := newWaitCtx(parent, 2)
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- tc.run(ctx)
+			}()
+			<-ctx.waiting
+			cancel()
+
+			select {
+			case err := <-errCh:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("err = %v, want wrapped context.Canceled", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("operation did not return on context cancel while waiting for pool")
+			}
+
+			if len(repo.sem) != 0 {
+				t.Fatalf("semaphore len = %d, want 0 (slot leaked)", len(repo.sem))
+			}
+		})
+	}
+
+	// Test direct acquire with an already-canceled context while a connection is available.
+	repo.pool <- held
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := repo.acquire(canceledCtx); !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("acquire(canceled) = (%v, %v), want (nil, context.Canceled)", got, err)
+	}
+	if len(repo.pool) != 1 {
+		t.Fatalf("pool len = %d, want 1 after canceled acquire", len(repo.pool))
+	}
+
+	// Verify the returned connection still works.
+	if err := repo.Ping(context.Background()); err != nil {
+		t.Fatalf("subsequent Ping failed: %v", err)
+	}
+}
+
+func TestSnmpRepository_PoolClosedWhileWaiting(t *testing.T) {
+	pool := make(chan *gosnmp.GoSNMP, 1)
+	repo := &snmpRepository{
+		pool: pool,
+		sem:  make(chan struct{}, 1),
+	}
+
+	errCh := make(chan error, 1)
+	ctx := newWaitCtx(context.Background(), 2)
+	go func() {
+		_, err := repo.Get(ctx, []string{"1.3.6.1.2.1.1.3.0"})
+		errCh <- err
+	}()
+
+	// Close the empty pool so the waiting acquire wakes with ok=false.
+	<-ctx.waiting
+	repo.Close()
+
+	select {
+	case err := <-errCh:
+		if err == nil || err.Error() != "SNMP pool closed" {
+			t.Fatalf("err = %v, want 'SNMP pool closed'", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Get did not unblock when pool closed")
+	}
+
+	if len(repo.sem) != 0 {
+		t.Fatalf("semaphore len = %d, want 0 after pool close", len(repo.sem))
+	}
+}
+
+func TestSnmpRepository_WalkAndBulkWalk_StopOnContextCancel(t *testing.T) {
+	_, port := startControlledSNMPAgent(t, func(req *gosnmp.SnmpPacket) []gosnmp.SnmpPDU {
+		if req.PDUType == gosnmp.GetBulkRequest {
+			return []gosnmp.SnmpPDU{
+				{Name: ".1.3.6.1.2.1.1.1.0", Type: gosnmp.OctetString, Value: []byte("one")},
+				{Name: ".1.3.6.1.2.1.1.2.0", Type: gosnmp.OctetString, Value: []byte("two")},
+				{Name: ".1.3.6.1.2.1.1.3.0", Type: gosnmp.OctetString, Value: []byte("three")},
+			}
+		}
+		if req.PDUType == gosnmp.GetNextRequest {
+			reqOID := req.Variables[0].Name
+			switch reqOID {
+			case ".1.3.6.1.2.1.1":
+				// Two PDUs in one response, so the callback guard sees the second.
+				return []gosnmp.SnmpPDU{
+					{Name: ".1.3.6.1.2.1.1.1.0", Type: gosnmp.OctetString, Value: []byte("one")},
+					{Name: ".1.3.6.1.2.1.1.2.0", Type: gosnmp.OctetString, Value: []byte("two")},
+				}
+			case ".1.3.6.1.2.1.1.1.0":
+				return []gosnmp.SnmpPDU{
+					{Name: ".1.3.6.1.2.1.1.2.0", Type: gosnmp.OctetString, Value: []byte("two")},
+				}
+			default:
+				return []gosnmp.SnmpPDU{
+					{Name: reqOID, Type: gosnmp.EndOfMibView},
+				}
+			}
+		}
+		return []gosnmp.SnmpPDU{
+			{Name: ".1.3.6.1.2.1.1.3.0", Type: gosnmp.OctetString, Value: []byte("ok")},
+		}
+	})
+
+	cases := []struct {
+		name    string
+		useWalk bool
+		call    func(repo *snmpRepository, ctx context.Context, fn func(gosnmp.SnmpPDU) error) error
+	}{
+		{
+			name:    "Walk",
+			useWalk: false,
+			call: func(repo *snmpRepository, ctx context.Context, fn func(gosnmp.SnmpPDU) error) error {
+				return repo.Walk(ctx, "1.3.6.1.2.1.1", fn)
+			},
+		},
+		{
+			name:    "BulkWalk_GetBulk",
+			useWalk: false,
+			call: func(repo *snmpRepository, ctx context.Context, fn func(gosnmp.SnmpPDU) error) error {
+				return repo.BulkWalk(ctx, "1.3.6.1.2.1.1", fn)
+			},
+		},
+		{
+			name:    "BulkWalk_UseWalk",
+			useWalk: true,
+			call: func(repo *snmpRepository, ctx context.Context, fn func(gosnmp.SnmpPDU) error) error {
+				return repo.BulkWalk(ctx, "1.3.6.1.2.1.1", fn)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, _ := newSingleConnRepo(t, port, 1, tc.useWalk)
+			ctx, cancel := context.WithCancel(context.Background())
+
+			seen := 0
+			err := tc.call(repo, ctx, func(gosnmp.SnmpPDU) error {
+				seen++
+				cancel()
+				return nil
+			})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want wrapped context.Canceled", err)
+			}
+			if seen != 1 {
+				t.Fatalf("callback invoked %d times, want 1", seen)
+			}
+			if len(repo.sem) != 0 {
+				t.Fatalf("semaphore len = %d, want 0", len(repo.sem))
+			}
+			if len(repo.pool) != 1 {
+				t.Fatalf("pool len = %d, want 1", len(repo.pool))
+			}
+			// Connection must still be healthy and reusable.
+			if err := repo.Ping(context.Background()); err != nil {
+				t.Fatalf("subsequent Ping failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestSnmpRepository_InFlightGetCanceled_PreservesPooledConnection(t *testing.T) {
+	firstReceived := make(chan struct{})
+	var reqCount atomic.Int32
+
+	_, port := startControlledSNMPAgent(t, func(req *gosnmp.SnmpPacket) []gosnmp.SnmpPDU {
+		if reqCount.Add(1) == 1 {
+			close(firstReceived)
+			return nil // drop first reply so Get waits in flight
+		}
+		return []gosnmp.SnmpPDU{
+			{Name: ".1.3.6.1.2.1.1.3.0", Type: gosnmp.OctetString, Value: []byte("ok")},
+		}
+	})
+
+	repo, _ := newSingleConnRepo(t, port, 1, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := repo.Get(ctx, []string{"1.3.6.1.2.1.1.3.0"})
+		errCh <- err
+	}()
+
+	select {
+	case <-firstReceived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SNMP Get packet")
+	}
+
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want wrapped context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight Get did not abort on context cancel")
+	}
+
+	if len(repo.sem) != 0 {
+		t.Fatalf("semaphore len = %d, want 0", len(repo.sem))
+	}
+	if len(repo.pool) != 1 {
+		t.Fatalf("pool len = %d, want 1", len(repo.pool))
+	}
+	if err := repo.Ping(context.Background()); err != nil {
+		t.Fatalf("reused connection Ping failed: %v", err)
 	}
 }

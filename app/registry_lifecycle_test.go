@@ -49,16 +49,18 @@ func (r *poolSnmpRepo) op() error {
 	return nil
 }
 
-func (r *poolSnmpRepo) Get([]string) (*gosnmp.SnmpPacket, error) {
+func (r *poolSnmpRepo) Get(context.Context, []string) (*gosnmp.SnmpPacket, error) {
 	if err := r.op(); err != nil {
 		return nil, err
 	}
 	return &gosnmp.SnmpPacket{}, nil
 }
 
-func (r *poolSnmpRepo) Walk(string, func(gosnmp.SnmpPDU) error) error { return r.op() }
+func (r *poolSnmpRepo) Walk(context.Context, string, func(gosnmp.SnmpPDU) error) error {
+	return r.op()
+}
 
-func (r *poolSnmpRepo) BulkWalk(string, func(gosnmp.SnmpPDU) error) error {
+func (r *poolSnmpRepo) BulkWalk(context.Context, string, func(gosnmp.SnmpPDU) error) error {
 	if err := r.op(); err != nil {
 		return err
 	}
@@ -70,7 +72,7 @@ func (r *poolSnmpRepo) BulkWalk(string, func(gosnmp.SnmpPDU) error) error {
 	return nil
 }
 
-func (r *poolSnmpRepo) Ping() error { return r.op() }
+func (r *poolSnmpRepo) Ping(context.Context) error { return r.op() }
 
 func (r *poolSnmpRepo) Close() {
 	r.closeOnce.Do(func() {
