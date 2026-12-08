@@ -47,11 +47,11 @@ func snmpRetries() int {
 // out and retries, yielding empty results after ~45s, while -Cr10/-Cr50
 // return rows in <0.1s). We therefore always set a sane, conservative
 // default (20) and make it tunable via SNMP_MAX_REPETITIONS. A value of 0
-// (or any non-positive / non-numeric value) falls back to the default so
-// the hang can never be reintroduced through config.
+// (or any negative, non-numeric or above-uint32 value) falls back to the
+// default so the hang can never be reintroduced through config.
 func snmpMaxRepetitions() uint32 {
 	if v := os.Getenv("SNMP_MAX_REPETITIONS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		if n, err := strconv.ParseUint(v, 10, 32); err == nil && n > 0 {
 			return uint32(n)
 		}
 	}
