@@ -246,14 +246,7 @@ func (a *App) Start(ctx context.Context) error {
 		if !ok {
 			return fmt.Errorf("no default OLT registered")
 		}
-		done := make(chan error, 1)
-		go func() { done <- entry.Repo.Ping() }()
-		select {
-		case err := <-done:
-			return err
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		return entry.Repo.Ping(ctx)
 	})
 	checker.RegisterOptional("snmp_olts", 30*time.Second, reg.HealthCheck)
 

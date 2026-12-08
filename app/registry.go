@@ -384,16 +384,26 @@ func (reg *OLTRegistry) Close() {
 // HealthCheck pings every registered OLT's SNMP connection. Returns the first
 // error encountered (with the OLT ID in the message) or nil if all are healthy.
 func (reg *OLTRegistry) HealthCheck(ctx context.Context) error {
+	type target struct {
+		id   string
+		repo repository.SnmpRepositoryInterface
+	}
+
 	reg.mu.RLock()
-	defer reg.mu.RUnlock()
+	targets := make([]target, 0, len(reg.entries))
 	for id, entry := range reg.entries {
+		targets = append(targets, target{id: id, repo: entry.Repo})
+	}
+	reg.mu.RUnlock()
+
+	for _, t := range targets {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
 		}
-		if err := entry.Repo.Ping(); err != nil {
-			return fmt.Errorf("olt %s: %w", id, err)
+		if err := t.repo.Ping(ctx); err != nil {
+			return fmt.Errorf("olt %s: %w", t.id, err)
 		}
 	}
 	return nil
