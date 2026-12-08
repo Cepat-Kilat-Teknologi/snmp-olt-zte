@@ -108,6 +108,10 @@ A slot not in `OLT_BOARDS`, or a `pon_id` beyond that card's count
 > Tip: to find a C300's GPON slots, walk `ifName` and look for `gpon_<shelf>/<slot>/<port>`
 > entries: the `<slot>` values are your `OLT_BOARDS`.
 
+**OLT clock & SNMP tuning** (see [`.env.example`](.env.example) for the full list):
+- `OLT_TIMEZONE` (default `Asia/Jakarta`): IANA timezone of the OLT device clock, used to parse `last_online` timestamps when computing ONU `uptime` (invalid values fall back to fixed WIB `+07:00`).
+- `SNMP_MAX_CONCURRENT` (default `5`), `SNMP_TIMEOUT_SECONDS` (default `5`), `SNMP_RETRIES` (default `2`), `SNMP_MAX_REPETITIONS` (default `20`; values `<= 0` or non-numeric fall back to `20`).
+
 ### Multiple OLTs in one instance (`OLTS`)
 
 Set `OLTS` to a JSON array to manage many OLTs, any mix of C320/C300, from a
@@ -147,8 +151,13 @@ for changes in the background:
 ```bash
 REGISTRY_URL=http://olt-registry.example.com:3050
 REGISTRY_API_KEY=<key>
-REGISTRY_POLL_INTERVAL=30s   # Go duration; 0 disables polling
+REGISTRY_POLL_INTERVAL=30s      # Go duration; 0 disables polling
+REGISTRY_STARTUP_TIMEOUT=60s    # Go duration; 0 disables startup retry
 ```
+
+On startup, the initial registry fetch retries with exponential backoff (1s–8s)
+for up to `REGISTRY_STARTUP_TIMEOUT` (default `60s`; `"0"` disables retry for a
+single fail-fast attempt) so cold-start races resolve without crash-looping.
 
 A background goroutine polls `GET /v1/registry/snmp` every `REGISTRY_POLL_INTERVAL`
 (default 30 s). On each tick, the poller diffs the response against the live
