@@ -28,12 +28,10 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  # ========================================================================
   # Change classifier: when a PR or branch push touches only non-code files
   # (docs, templates, repo metadata), lint/test/vuln/build report as Skipped
   # and nothing is published. Tags, new branches, workflow_dispatch and any
   # classification failure are treated as code changes (fail safe).
-  # ========================================================================
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -81,10 +79,8 @@ jobs:
           done <<< "$files"
           out false "non-code only"
 
-  # ========================================================================
   # Lint — gofmt, go vet, golangci-lint (built with the runner's toolchain so
   # it is never "older than the targeted Go version" in go.mod).
-  # ========================================================================
   lint:
     name: lint
     runs-on: ubuntu-latest
@@ -109,9 +105,7 @@ jobs:
           go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
           "$(go env GOPATH)/bin/golangci-lint" run --timeout=5m
 
-  # ========================================================================
   # Test — race detector + atomic coverage, uploaded to Codecov.
-  # ========================================================================
   test:
     name: test
     runs-on: ubuntu-latest
@@ -142,10 +136,8 @@ jobs:
           name: snmp-olt-zte
           fail_ci_if_error: false
 
-  # ========================================================================
   # Vuln — govulncheck against the toolchain pinned in go.mod, so reachable
   # stdlib CVEs fail the build.
-  # ========================================================================
   vuln:
     name: vuln
     runs-on: ubuntu-latest
@@ -162,10 +154,8 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@latest
           "$(go env GOPATH)/bin/govulncheck" ./...
 
-  # ========================================================================
   # Build — compile every package (the image job only runs on main/tags, so
   # this is the compile gate on PRs).
-  # ========================================================================
   build:
     name: build
     runs-on: ubuntu-latest
@@ -180,11 +170,9 @@ jobs:
       - name: go build
         run: go build ./...
 
-  # ========================================================================
-  # Image — multi-arch build → GHCR + DockerHub, Trivy scan (SARIF best-effort
-  # to the Security tab), and keyless cosign signing on version tags.
+  # Image — multi-arch build → GHCR + DockerHub, Trivy scan (fails on CRITICAL;
+  # SARIF best-effort to the Security tab), and keyless cosign signing on version tags.
   # Runs only on push to main / tags (never on PRs).
-  # ========================================================================
   image:
     name: image
     runs-on: ubuntu-latest
@@ -299,6 +287,16 @@ jobs:
           sarif_file: trivy.sarif
           category: trivy
 
+      # Separate gate: `severity` would also trim the SARIF report above.
+      - name: Fail on critical vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.GHCR_REGISTRY }}/${{ steps.img.outputs.name }}@${{ steps.build.outputs.digest }}
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
       - name: Install cosign
         if: startsWith(github.ref, 'refs/tags/v')
         uses: sigstore/cosign-installer@v3
@@ -309,9 +307,7 @@ jobs:
           cosign sign --yes \
             ${{ env.GHCR_REGISTRY }}/${{ steps.img.outputs.name }}@${{ steps.build.outputs.digest }}
 
-  # ========================================================================
   # Helm — publish the chart to GitHub Pages via chart-releaser (main only).
-  # ========================================================================
   helm-release:
     name: Publish Helm Chart
     runs-on: ubuntu-latest

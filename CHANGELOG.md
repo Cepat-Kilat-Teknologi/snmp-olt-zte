@@ -59,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`API_KEY` or `API_USERS` required in production.** The service
   refuses to start when `APP_ENV=production` and neither `API_KEY` nor
   `API_USERS` is set. Set `APP_ENV=development` to bypass for local dev.
+- Deployment and CI hardening: pinned `Dockerfile` base images by multi-arch
+  digest, added the `docker` ecosystem to Dependabot (weekly on Monday), made
+  the CI Trivy image scan fail on `CRITICAL` findings, and enforced container
+  `securityContext` (`runAsNonRoot`, `readOnlyRootFilesystem`,
+  `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`) across
+  Kubernetes, Kustomize, and Helm manifests.
 
 ### Added
 - `SENTRY_ENVIRONMENT` and `SENTRY_RELEASE` override the Sentry environment
@@ -73,6 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `OTEL_ENABLED`, and `OTEL_EXPORTER_OTLP_ENDPOINT`; removed unused
   `REGISTRY_REFRESH` and `OTEL_SERVICE_NAME` references.
 - Removed `.idea/` files from git tracking (already ignored in `.gitignore`).
+- Standardized Kubernetes, Kustomize, and Helm probes to `/healthz` (liveness)
+  and `/readyz` (readiness), bumped Helm chart version to `3.2.2`, and aligned
+  `gitleaks.yml` to `actions/checkout@v7`.
 
 ### Fixed
 - **SNMP trap receive loop no longer blocks on handler work, and bind failures
