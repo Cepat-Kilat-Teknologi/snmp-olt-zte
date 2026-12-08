@@ -2,21 +2,35 @@ package trap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
 	"time"
 
+	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/errors"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
 	"go.uber.org/zap"
 )
 
+const (
+	// maxConsecutiveVerifyFailures stops a flush early when the OLT does not
+	// answer, so a long queue does not wait for one SNMP timeout per ONU.
+	maxConsecutiveVerifyFailures = 3
+	// maxUnverifiedAge is how long an alarm is kept while every check fails.
+	maxUnverifiedAge = 24 * time.Hour
+)
+
+// errStatusUnavailable means the ONU exists but its status could not be read.
+var errStatusUnavailable = errors.New("ONU status unavailable")
+
 // Batcher collects trap events and flushes them periodically per severity,
 // with deduplication by board/pon/onu within each batch window.
 type batcherEntry struct {
-	event        model.TrapEvent
-	lastNotified time.Time
+	event           model.TrapEvent
+	lastNotified    time.Time
+	unverifiedSince time.Time // first failed check since the last successful one
 }
 
 type Batcher struct {
@@ -74,7 +88,9 @@ func (b *Batcher) Add(event model.TrapEvent) {
 		b.groups[sev] = make(map[string]*batcherEntry)
 	}
 	if existing, ok := b.groups[sev][key]; ok {
-		existing.event = event
+		// A new entry lets a running flush see that the event is newer than
+		// the one it checked.
+		b.groups[sev][key] = &batcherEntry{event: event, lastNotified: existing.lastNotified}
 	} else {
 		b.groups[sev][key] = &batcherEntry{event: event}
 	}
@@ -99,6 +115,38 @@ func (b *Batcher) hasStatusAlarm(key string) bool {
 		}
 	}
 	return false
+}
+
+// AddUnverified queues a trap whose ONU status could not be read. It waits in
+// the CRITICAL queue as "Offline" and is sent only after a flush confirms an
+// abnormal status. An alarm already queued for the ONU is left as it is.
+func (b *Batcher) AddUnverified(event model.TrapEvent) {
+	b.mu.Lock()
+	queued := b.hasStatusAlarm(onuKey(event))
+	b.mu.Unlock()
+	if queued || b.intervals[SeverityCritical] <= 0 {
+		return
+	}
+	event.EventType = "Offline"
+	b.Add(event)
+}
+
+// canRetryVerification reports whether a failed status check may succeed later.
+// A board or PON that is not configured keeps failing.
+func canRetryVerification(err error) bool {
+	var appErr *apperrors.AppError
+	return !errors.As(err, &appErr) || appErr.Type != apperrors.ErrorTypeConfig
+}
+
+// keepUnverified records a failed check and reports whether the alarm should
+// stay queued for the next flush.
+func (b *Batcher) keepUnverified(entry *batcherEntry) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if entry.unverifiedSince.IsZero() {
+		entry.unverifiedSince = time.Now()
+	}
+	return time.Since(entry.unverifiedSince) < maxUnverifiedAge
 }
 
 // Remove deletes an ONU from all severity queues (e.g. when ONU comes back online).
@@ -176,7 +224,8 @@ func (b *Batcher) flushSeverity(sev Severity) {
 	b.mu.Unlock()
 
 	repeatInterval := b.RepeatIntervals[sev]
-	var toRemove []string
+	toRemove := make(map[string]*batcherEntry)
+	verifyFailures := 0
 	list := make([]model.TrapEvent, 0, len(keys))
 	var notifiedKeys []string
 
@@ -207,10 +256,33 @@ func (b *Batcher) flushSeverity(sev Severity) {
 			_ = b.fetcher.InvalidateONUCache(ctx, e.Board, e.PON, e.OnuID)
 			detail, err := b.fetcher.GetByBoardIDPonIDAndOnuID(ctx, e.Board, e.PON, e.OnuID)
 			cancel()
-			if err != nil || detail.ID == 0 {
-				toRemove = append(toRemove, key)
+			if err == nil && detail.ID != 0 && detail.Status == "" && sev != SeverityMedium {
+				err = errStatusUnavailable
+			}
+			if err != nil && canRetryVerification(err) {
+				if !b.keepUnverified(entry) {
+					logger.Warn("batcher_unverified_alarm_expired",
+						zap.Error(err),
+						zap.Int("board", e.Board), zap.Int("pon", e.PON), zap.Int("onu_id", e.OnuID))
+					toRemove[key] = entry
+				}
+				verifyFailures++
+				if verifyFailures >= maxConsecutiveVerifyFailures {
+					logger.Warn("batcher_verification_postponed",
+						zap.Error(err),
+						zap.String("severity", severityLabel(sev)))
+					break
+				}
 				continue
 			}
+			verifyFailures = 0
+			if err != nil || detail.ID == 0 {
+				toRemove[key] = entry
+				continue
+			}
+			b.mu.Lock()
+			entry.unverifiedSince = time.Time{}
+			b.mu.Unlock()
 			if sev == SeverityMedium {
 				rxPower, err := strconv.ParseFloat(detail.RXPower, 64)
 				if err != nil || (rxPower >= b.LowThreshold && rxPower <= b.HighThreshold) {
@@ -218,7 +290,7 @@ func (b *Batcher) flushSeverity(sev Severity) {
 						zap.String("name", detail.Name),
 						zap.String("rx_power", detail.RXPower),
 						zap.Int("board", e.Board), zap.Int("pon", e.PON), zap.Int("onu_id", e.OnuID))
-					toRemove = append(toRemove, key)
+					toRemove[key] = entry
 					continue
 				}
 				if rxPower > b.HighThreshold {
@@ -234,16 +306,23 @@ func (b *Batcher) flushSeverity(sev Severity) {
 						zap.String("name", detail.Name),
 						zap.String("verified_status", detail.Status),
 						zap.Int("board", e.Board), zap.Int("pon", e.PON), zap.Int("onu_id", e.OnuID))
-					toRemove = append(toRemove, key)
+					toRemove[key] = entry
 					continue
 				}
 				if eventSeverity(eventType) != sev {
-					logger.Info("batcher_severity_changed_skipping",
+					logger.Info("batcher_severity_changed_moving",
 						zap.String("name", detail.Name),
 						zap.String("event_type", eventType),
 						zap.String("old_severity", severityLabel(sev)),
 						zap.String("new_severity", severityLabel(eventSeverity(eventType))))
-					toRemove = append(toRemove, key)
+					b.mu.Lock()
+					current := entries[key] == entry
+					b.mu.Unlock()
+					if current {
+						e.EventType = eventType
+						e.Status = detail.Status
+						b.Add(e)
+					}
 					continue
 				}
 				e.EventType = eventType
@@ -266,13 +345,15 @@ func (b *Batcher) flushSeverity(sev Severity) {
 
 	// Clean up recovered/changed ONUs
 	b.mu.Lock()
-	for _, key := range toRemove {
-		delete(entries, key)
+	for key, entry := range toRemove {
+		if entries[key] == entry {
+			delete(entries, key)
+		}
 	}
 	b.mu.Unlock()
 
 	if len(list) == 0 {
-		logger.Info("batcher_all_recovered_nothing_to_send",
+		logger.Info("batcher_nothing_to_send",
 			zap.String("severity", severityLabel(sev)))
 		return
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/errors"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
 )
 
@@ -519,6 +520,26 @@ func TestNormalizeOfflineReason(t *testing.T) {
 			got := normalizeOfflineReason(tt.reason)
 			if got != tt.want {
 				t.Errorf("normalizeOfflineReason(%q) = %q, want %q", tt.reason, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHandleEvent_FailedCheck_QueuesForNextFlush(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fetcher mockONUDetailFetcher
+		queued  int
+	}{
+		"SNMP error":         {mockONUDetailFetcher{err: context.DeadlineExceeded}, 1},
+		"status unreadable":  {mockONUDetailFetcher{result: model.ONUCustomerInfo{ID: 1}}, 1},
+		"unconfigured board": {mockONUDetailFetcher{err: apperrors.NewConfigError("invalid board/pon combination", nil)}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := NewBatcher(nil, &tc.fetcher, map[Severity]time.Duration{SeverityCritical: time.Hour})
+			NewHandler(nil, b, &tc.fetcher).HandleEvent(model.TrapEvent{Board: 1, PON: 1, OnuID: 1, EventType: "StatusChange"})
+
+			if got := len(b.groups[SeverityCritical]); got != tc.queued {
+				t.Errorf("expected %d queued alarms, got %d", tc.queued, got)
 			}
 		})
 	}
