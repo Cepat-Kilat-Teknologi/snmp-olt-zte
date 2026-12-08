@@ -66,6 +66,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Sentry release is now `snmp-olt-zte@<version>` instead of the bare version.
+- Aligned `.env.example`, `docs/AGENT_REFERENCE.md`, and `README.md` with the
+  environment variables read by the code: documented `OLT_TIMEZONE`,
+  `SNMP_MAX_CONCURRENT`, `SNMP_TIMEOUT_SECONDS`, `SNMP_RETRIES`,
+  `SNMP_MAX_REPETITIONS`, `REGISTRY_STARTUP_TIMEOUT`, `REGISTRY_POLL_INTERVAL`,
+  `OTEL_ENABLED`, and `OTEL_EXPORTER_OTLP_ENDPOINT`; removed unused
+  `REGISTRY_REFRESH` and `OTEL_SERVICE_NAME` references.
+- Removed `.idea/` files from git tracking (already ignored in `.gitignore`).
 
 ### Fixed
 - **SNMP trap receive loop no longer blocks on handler work, and bind failures
