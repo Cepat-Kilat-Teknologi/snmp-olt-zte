@@ -36,6 +36,11 @@ const (
 	// DateTimeFormat is the standard date-time format used for parsing
 	// SNMP timestamps (format: YYYY-MM-DD HH:MM:SS)
 	DateTimeFormat = "2006-01-02 15:04:05"
+
+	// backgroundRefreshTimeout bounds a background cache refresh. It matches the
+	// request timeout, so a PON that a cold-cache request can read can also be
+	// refreshed.
+	backgroundRefreshTimeout = 90 * time.Second
 )
 
 // Redis key type constants for consistent key generation
@@ -183,13 +188,20 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 		if err == nil && cachedOnuData != nil {
 			logger.WithRequestID(ctx).Info("onu_info_cache_hit", zap.String("redis_key", redisKey))
 
-			// Background refresh if TTL is low
+			// Background refresh if TTL is low. Deduplicated via singleflight so
+			// at most one refresh per board/PON runs at a time, using a bounded
+			// context detached from the caller so it survives HTTP completion
+			// without leaking on a stalled OLT.
 			ttl, ttlErr := u.redisRepository.GetTTL(ctx, redisKey)
 			if ttlErr == nil && ttl > 0 && ttl < time.Duration(u.cfg.CacheCfg.ONUInfoTTL/5)*time.Second {
-				go func() {
+				refreshKey := fmt.Sprintf("refresh-onuinfo-b%d-p%d", boardID, ponID)
+				u.sg.DoChan(refreshKey, func() (interface{}, error) {
+					refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundRefreshTimeout)
+					defer cancel()
 					logger.Info("background_cache_refresh_triggered", zap.String("redis_key", redisKey))
-					u.refreshONUInfoCache(context.Background(), boardID, ponID, oltConfig, redisKey)
-				}()
+					u.refreshONUInfoCache(refreshCtx, boardID, ponID, oltConfig, redisKey)
+					return nil, nil
+				})
 			}
 
 			return cachedOnuData, nil
@@ -276,8 +288,16 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 
 // refreshONUInfoCache performs a background SNMP fetch and updates the Redis cache
 func (u *onuUsecase) refreshONUInfoCache(ctx context.Context, boardID, ponID int, oltConfig *model.OltConfig, redisKey string) {
+	if err := ctx.Err(); err != nil {
+		logger.Warn("background_refresh_canceled", zap.Error(err), zap.String("redis_key", redisKey))
+		return
+	}
+
 	snmpDataMap := make(map[string]gosnmp.SnmpPDU)
 	err := u.snmpRepository.BulkWalk(oltConfig.BaseOID+oltConfig.OnuIDNameOID, func(pdu gosnmp.SnmpPDU) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		snmpDataMap[utils.ExtractONUID(pdu.Name)] = pdu
 		return nil
 	})
@@ -288,6 +308,11 @@ func (u *onuUsecase) refreshONUInfoCache(ctx context.Context, boardID, ponID int
 
 	var list []model.ONUInfoPerBoard
 	for _, pdu := range snmpDataMap {
+		if err := ctx.Err(); err != nil {
+			logger.Warn("background_refresh_canceled", zap.Error(err), zap.String("redis_key", redisKey))
+			return
+		}
+
 		onuInfo := model.ONUInfoPerBoard{
 			Board: boardID, PON: ponID,
 			ID:   utils.ExtractIDOnuID(pdu.Name),
@@ -310,6 +335,11 @@ func (u *onuUsecase) refreshONUInfoCache(ctx context.Context, boardID, ponID int
 			onuInfo.Status = utils.ExtractAndGetStatus(batchResult.Variables[3].Value)
 		}
 		list = append(list, onuInfo)
+	}
+
+	if err := ctx.Err(); err != nil {
+		logger.Warn("background_refresh_canceled", zap.Error(err), zap.String("redis_key", redisKey))
+		return
 	}
 
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
@@ -561,8 +591,10 @@ func noCacheFromContext(ctx context.Context) bool {
 }
 
 func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID int) ([]model.OnuSerialNumber, error) {
-	// Set key for simple flight
-	key := fmt.Sprintf("onu_id_and_serial_number:%d:%d", boardID, ponID)
+	noCache := noCacheFromContext(ctx)
+	// Include the no-cache flag in the singleflight key so a forced fresh read
+	// cannot coalesce onto an in-flight cached read.
+	key := fmt.Sprintf("onu_id_and_serial_number:%d:%d:nocache=%t", boardID, ponID, noCache)
 
 	// Using simple flight to prevent duplicate requests for the same data
 	result, err, _ := u.sg.Do(key, func() (interface{}, error) {
@@ -579,7 +611,7 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 		// pre-write existence checks (?nocache=true), which must see the OLT's
 		// real state, not a possibly-stale snapshot.
 		redisKey := u.cacheKey(fmt.Sprintf("board_%d_pon_%d_serial_list", boardID, ponID))
-		if !noCacheFromContext(ctx) {
+		if !noCache {
 			cached, cacheErr := u.redisRepository.GetONUSerialList(ctx, redisKey)
 			if cacheErr == nil && cached != nil {
 				logger.WithRequestID(ctx).Info("onu_serial_list_cache_hit", zap.String("redis_key", redisKey))
@@ -1028,6 +1060,9 @@ func (u *onuUsecase) InvalidateONUCache(ctx context.Context, boardID, ponID, onu
 	// kept failing later existence checks. Keeps it coherent with the ONU list.
 	serialKey := u.cacheKey(fmt.Sprintf("board_%d_pon_%d_serial_list", boardID, ponID))
 	_ = u.redisRepository.Delete(ctx, serialKey)
+
+	emptyOnuIDKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
+	_ = u.redisRepository.Delete(ctx, emptyOnuIDKey)
 
 	logger.Info("onu_cache_invalidated",
 		zap.Int("board", boardID),

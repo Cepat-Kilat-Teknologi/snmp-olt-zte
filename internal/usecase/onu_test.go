@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -3449,18 +3452,48 @@ func TestInvalidateONUCache(t *testing.T) {
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
 	}
-	// detail + board/PON ONU-info + serial-list (onu_id_sn) caches.
-	if len(deletedKeys) != 3 {
-		t.Errorf("Expected 3 delete calls, got %d", len(deletedKeys))
+	wantKeys := []string{
+		"board_1_pon_5_onu_23_detail",
+		"board_1_pon_5",
+		"board_1_pon_5_serial_list",
+		"board_1_pon_5_empty_onu_id",
 	}
-	var sawSerial bool
-	for _, k := range deletedKeys {
-		if strings.Contains(k, "serial_list") {
-			sawSerial = true
+	if len(deletedKeys) != len(wantKeys) {
+		t.Fatalf("Expected %d delete calls, got %d (%v)", len(wantKeys), len(deletedKeys), deletedKeys)
+	}
+	for _, want := range wantKeys {
+		if !slices.Contains(deletedKeys, want) {
+			t.Errorf("Expected key %q to be deleted, got %v", want, deletedKeys)
 		}
 	}
-	if !sawSerial {
-		t.Errorf("Expected the serial_list cache key to be invalidated, got %v", deletedKeys)
+}
+
+func TestInvalidateONUCache_NamespacedOLT(t *testing.T) {
+	cfg := createTestConfig()
+	var deletedKeys []string
+	redisRepo := &mockRedisRepository{
+		DeleteFunc: func(ctx context.Context, key string) error {
+			deletedKeys = append(deletedKeys, key)
+			return nil
+		},
+	}
+	uc := NewOnuUsecaseForOLT(&mockSnmpRepository{}, redisRepo, cfg, "olt-a")
+	if err := uc.InvalidateONUCache(context.Background(), 1, 5, 23); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	wantKeys := []string{
+		"olt_olt-a_board_1_pon_5_onu_23_detail",
+		"olt_olt-a_board_1_pon_5",
+		"olt_olt-a_board_1_pon_5_serial_list",
+		"olt_olt-a_board_1_pon_5_empty_onu_id",
+	}
+	if len(deletedKeys) != len(wantKeys) {
+		t.Fatalf("Expected %d delete calls, got %d (%v)", len(wantKeys), len(deletedKeys), deletedKeys)
+	}
+	for _, want := range wantKeys {
+		if !slices.Contains(deletedKeys, want) {
+			t.Errorf("Expected namespaced key %q to be deleted, got %v", want, deletedKeys)
+		}
 	}
 }
 
@@ -3540,4 +3573,507 @@ func TestOltLocation(t *testing.T) {
 	if got := mk("Not/AZone").oltLocation().String(); got != "WIB" {
 		t.Errorf("invalid tz -> %q, want WIB", got)
 	}
+}
+
+func TestGetByBoardIDAndPonID_BackgroundRefreshDeduplicated(t *testing.T) {
+	cfg := createTestConfig()
+	cfg.BoardPonMap[config.BoardPonKey{BoardID: 1, PonID: 2}] = &config.BoardPonConfig{
+		OnuIDNameOID:       ".1.2.1",
+		OnuTypeOID:         ".1.2.2",
+		OnuSerialNumberOID: ".1.2.3",
+		OnuRxPowerOID:      ".1.2.4",
+		OnuStatusOID:       ".1.2.5",
+	}
+
+	var walk11Calls atomic.Int32
+	var walk12Calls atomic.Int32
+	walk11Started := make(chan struct{})
+	var walk11StartedOnce sync.Once
+	releaseWalk11 := make(chan struct{})
+	save11Done := make(chan struct{})
+	var save11DoneOnce sync.Once
+	save12Done := make(chan struct{})
+	var save12DoneOnce sync.Once
+
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+			switch {
+			case strings.HasSuffix(oid, ".1.1.1"):
+				walk11Calls.Add(1)
+				walk11StartedOnce.Do(func() { close(walk11Started) })
+				<-releaseWalk11
+			case strings.HasSuffix(oid, ".1.2.1"):
+				walk12Calls.Add(1)
+			}
+			return walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("RefreshedONU")})
+		},
+		GetFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+			return &gosnmp.SnmpPacket{
+				Variables: []gosnmp.SnmpPDU{
+					{Name: oids[0], Type: gosnmp.OctetString, Value: []byte("F670")},
+					{Name: oids[0], Type: gosnmp.OctetString, Value: []byte("SN123")},
+					{Name: oids[0], Type: gosnmp.Integer, Value: 1000},
+					{Name: oids[0], Type: gosnmp.Integer, Value: 4},
+				},
+			}, nil
+		},
+	}
+
+	redisRepo := &mockRedisRepository{
+		GetONUInfoListFunc: func(ctx context.Context, key string) ([]model.ONUInfoPerBoard, error) {
+			return []model.ONUInfoPerBoard{{Board: 1, PON: 1, ID: 1, Name: "CachedONU"}}, nil
+		},
+		GetTTLFunc: func(ctx context.Context, key string) (time.Duration, error) {
+			return 60 * time.Second, nil
+		},
+		SaveONUInfoListFunc: func(ctx context.Context, key string, seconds int, list []model.ONUInfoPerBoard) error {
+			switch key {
+			case "board_1_pon_1":
+				save11DoneOnce.Do(func() { close(save11Done) })
+			case "board_1_pon_2":
+				save12DoneOnce.Do(func() { close(save12Done) })
+			}
+			return nil
+		},
+	}
+
+	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+	if _, err := uc.GetByBoardIDAndPonID(context.Background(), 1, 1); err != nil {
+		t.Fatalf("first call failed: %v", err)
+	}
+
+	select {
+	case <-walk11Started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first background refresh to start")
+	}
+
+	// Sequential stale-eligible hits for the same board/PON must not spawn
+	// additional refreshes while the first one is still in flight.
+	for i := 0; i < 4; i++ {
+		if _, err := uc.GetByBoardIDAndPonID(context.Background(), 1, 1); err != nil {
+			t.Fatalf("repeat call %d failed: %v", i, err)
+		}
+	}
+
+	// A different board/PON must still refresh independently.
+	if _, err := uc.GetByBoardIDAndPonID(context.Background(), 1, 2); err != nil {
+		t.Fatalf("other PON call failed: %v", err)
+	}
+	select {
+	case <-save12Done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for independent PON refresh to finish")
+	}
+
+	close(releaseWalk11)
+	select {
+	case <-save11Done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first PON refresh to finish")
+	}
+
+	if got := walk11Calls.Load(); got != 1 {
+		t.Errorf("board 1 PON 1 BulkWalk calls = %d, want 1", got)
+	}
+	if got := walk12Calls.Load(); got != 1 {
+		t.Errorf("board 1 PON 2 BulkWalk calls = %d, want 1", got)
+	}
+}
+
+func TestGetByBoardIDAndPonID_BackgroundRefreshSurvivesRequestCancelAndIsBounded(t *testing.T) {
+	cfg := createTestConfig()
+
+	walkStarted := make(chan struct{})
+	releaseWalk := make(chan struct{})
+	saveDone := make(chan struct{})
+
+	var (
+		saveCtxErr  error
+		hasDeadline bool
+		deadline    time.Time
+	)
+
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+			close(walkStarted)
+			<-releaseWalk
+			return walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("RefreshedONU")})
+		},
+		GetFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+			return &gosnmp.SnmpPacket{
+				Variables: []gosnmp.SnmpPDU{
+					{Name: oids[0], Type: gosnmp.OctetString, Value: []byte("F670")},
+					{Name: oids[0], Type: gosnmp.OctetString, Value: []byte("SN123")},
+					{Name: oids[0], Type: gosnmp.Integer, Value: 1000},
+					{Name: oids[0], Type: gosnmp.Integer, Value: 4},
+				},
+			}, nil
+		},
+	}
+
+	redisRepo := &mockRedisRepository{
+		GetONUInfoListFunc: func(ctx context.Context, key string) ([]model.ONUInfoPerBoard, error) {
+			return []model.ONUInfoPerBoard{{Board: 1, PON: 1, ID: 1, Name: "CachedONU"}}, nil
+		},
+		GetTTLFunc: func(ctx context.Context, key string) (time.Duration, error) {
+			return 60 * time.Second, nil
+		},
+		SaveONUInfoListFunc: func(ctx context.Context, key string, seconds int, list []model.ONUInfoPerBoard) error {
+			saveCtxErr = ctx.Err()
+			deadline, hasDeadline = ctx.Deadline()
+			close(saveDone)
+			return nil
+		},
+	}
+
+	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+	reqCtx, reqCancel := context.WithCancel(context.Background())
+	beforeCall := time.Now()
+
+	if _, err := uc.GetByBoardIDAndPonID(reqCtx, 1, 1); err != nil {
+		reqCancel()
+		t.Fatalf("GetByBoardIDAndPonID failed: %v", err)
+	}
+
+	select {
+	case <-walkStarted:
+	case <-time.After(5 * time.Second):
+		reqCancel()
+		t.Fatal("timed out waiting for background refresh to start")
+	}
+
+	// Simulate HTTP request completion canceling the request context before
+	// the refresh writes back to Redis.
+	reqCancel()
+	afterStart := time.Now()
+	close(releaseWalk)
+
+	select {
+	case <-saveDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for background refresh to save")
+	}
+
+	if saveCtxErr != nil {
+		t.Errorf("refresh context was canceled after request ended: %v", saveCtxErr)
+	}
+	if !hasDeadline {
+		t.Fatal("refresh context must have a bounded timeout deadline")
+	}
+	if deadline.Before(beforeCall) || deadline.After(afterStart.Add(backgroundRefreshTimeout)) {
+		t.Errorf("refresh deadline %v outside expected bound (%v, %v]", deadline, beforeCall, afterStart.Add(backgroundRefreshTimeout))
+	}
+}
+
+func TestRefreshONUInfoCache_StopsOnCanceledContext(t *testing.T) {
+	t.Run("before_walk", func(t *testing.T) {
+		cfg := createTestConfig()
+		var walkCalls, saveCalls atomic.Int32
+		snmpRepo := &mockSnmpRepository{
+			BulkWalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+				walkCalls.Add(1)
+				return nil
+			},
+		}
+		redisRepo := &mockRedisRepository{
+			SaveONUInfoListFunc: func(ctx context.Context, key string, seconds int, list []model.ONUInfoPerBoard) error {
+				saveCalls.Add(1)
+				return nil
+			},
+		}
+		uc := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
+		oltConfig, _ := uc.getOltConfig(1, 1)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		uc.refreshONUInfoCache(ctx, 1, 1, oltConfig, "board_1_pon_1")
+
+		if walkCalls.Load() != 0 {
+			t.Errorf("BulkWalk calls = %d, want 0", walkCalls.Load())
+		}
+		if saveCalls.Load() != 0 {
+			t.Errorf("SaveONUInfoList calls = %d, want 0", saveCalls.Load())
+		}
+	})
+
+	t.Run("during_walk", func(t *testing.T) {
+		cfg := createTestConfig()
+		ctx, cancel := context.WithCancel(context.Background())
+		var getCalls, saveCalls atomic.Int32
+		var walkErr error
+
+		snmpRepo := &mockSnmpRepository{
+			BulkWalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+				if err := walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("ONU1")}); err != nil {
+					return err
+				}
+				cancel()
+				walkErr = walkFunc(gosnmp.SnmpPDU{Name: oid + ".2", Type: gosnmp.OctetString, Value: []byte("ONU2")})
+				return walkErr
+			},
+			GetFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+				getCalls.Add(1)
+				return &gosnmp.SnmpPacket{}, nil
+			},
+		}
+		redisRepo := &mockRedisRepository{
+			SaveONUInfoListFunc: func(ctx context.Context, key string, seconds int, list []model.ONUInfoPerBoard) error {
+				saveCalls.Add(1)
+				return nil
+			},
+		}
+		uc := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
+		oltConfig, _ := uc.getOltConfig(1, 1)
+
+		uc.refreshONUInfoCache(ctx, 1, 1, oltConfig, "board_1_pon_1")
+
+		if !errors.Is(walkErr, context.Canceled) {
+			t.Errorf("walk callback error = %v, want context.Canceled", walkErr)
+		}
+		if getCalls.Load() != 0 {
+			t.Errorf("Get calls = %d, want 0", getCalls.Load())
+		}
+		if saveCalls.Load() != 0 {
+			t.Errorf("SaveONUInfoList calls = %d, want 0", saveCalls.Load())
+		}
+	})
+
+	t.Run("during_batch_get", func(t *testing.T) {
+		cfg := createTestConfig()
+		ctx, cancel := context.WithCancel(context.Background())
+		var getCalls, saveCalls atomic.Int32
+
+		snmpRepo := &mockSnmpRepository{
+			BulkWalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+				if err := walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("ONU1")}); err != nil {
+					return err
+				}
+				return walkFunc(gosnmp.SnmpPDU{Name: oid + ".2", Type: gosnmp.OctetString, Value: []byte("ONU2")})
+			},
+			GetFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+				getCalls.Add(1)
+				cancel()
+				return &gosnmp.SnmpPacket{}, nil
+			},
+		}
+		redisRepo := &mockRedisRepository{
+			SaveONUInfoListFunc: func(ctx context.Context, key string, seconds int, list []model.ONUInfoPerBoard) error {
+				saveCalls.Add(1)
+				return nil
+			},
+		}
+		uc := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
+		oltConfig, _ := uc.getOltConfig(1, 1)
+
+		uc.refreshONUInfoCache(ctx, 1, 1, oltConfig, "board_1_pon_1")
+
+		if getCalls.Load() != 1 {
+			t.Errorf("Get calls = %d, want 1", getCalls.Load())
+		}
+		if saveCalls.Load() != 0 {
+			t.Errorf("SaveONUInfoList calls = %d, want 0", saveCalls.Load())
+		}
+	})
+
+	t.Run("before_save", func(t *testing.T) {
+		cfg := createTestConfig()
+		ctx, cancel := context.WithCancel(context.Background())
+		var saveCalls atomic.Int32
+
+		snmpRepo := &mockSnmpRepository{
+			BulkWalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+				return walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("ONU1")})
+			},
+			GetFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+				cancel()
+				return &gosnmp.SnmpPacket{}, nil
+			},
+		}
+		redisRepo := &mockRedisRepository{
+			SaveONUInfoListFunc: func(ctx context.Context, key string, seconds int, list []model.ONUInfoPerBoard) error {
+				saveCalls.Add(1)
+				return nil
+			},
+		}
+		uc := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
+		oltConfig, _ := uc.getOltConfig(1, 1)
+
+		uc.refreshONUInfoCache(ctx, 1, 1, oltConfig, "board_1_pon_1")
+
+		if saveCalls.Load() != 0 {
+			t.Errorf("SaveONUInfoList calls = %d, want 0", saveCalls.Load())
+		}
+	})
+}
+
+func TestGetOnuIDAndSerialNumber_NoCacheDoesNotShareSingleflightWithCachedRead(t *testing.T) {
+	t.Run("nocache_bypasses_inflight_cached_read", func(t *testing.T) {
+		cfg := createTestConfig()
+		cacheReadStarted := make(chan struct{})
+		releaseCacheRead := make(chan struct{})
+		defer func() {
+			select {
+			case <-releaseCacheRead:
+			default:
+				close(releaseCacheRead)
+			}
+		}()
+
+		var snmpWalks atomic.Int32
+		snmpRepo := &mockSnmpRepository{
+			BulkWalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+				snmpWalks.Add(1)
+				return walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("FreshONU")})
+			},
+			GetFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+				return &gosnmp.SnmpPacket{
+					Variables: []gosnmp.SnmpPDU{
+						{Name: oids[0], Type: gosnmp.OctetString, Value: []byte("FRESH-SN")},
+					},
+				}, nil
+			},
+		}
+		redisRepo := &mockRedisRepository{
+			GetONUSerialListFunc: func(ctx context.Context, key string) ([]model.OnuSerialNumber, error) {
+				close(cacheReadStarted)
+				<-releaseCacheRead
+				return []model.OnuSerialNumber{
+					{Board: 1, PON: 1, ID: 1, SerialNumber: "STALE-SN"},
+				}, nil
+			},
+		}
+
+		uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+
+		type callResult struct {
+			list []model.OnuSerialNumber
+			err  error
+		}
+		cachedResCh := make(chan callResult, 1)
+		go func() {
+			list, err := uc.GetOnuIDAndSerialNumber(context.Background(), 1, 1)
+			cachedResCh <- callResult{list: list, err: err}
+		}()
+
+		select {
+		case <-cacheReadStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for cached read to start")
+		}
+
+		freshResCh := make(chan callResult, 1)
+		go func() {
+			list, err := uc.GetOnuIDAndSerialNumber(WithNoCache(context.Background()), 1, 1)
+			freshResCh <- callResult{list: list, err: err}
+		}()
+
+		var freshRes callResult
+		select {
+		case freshRes = <-freshResCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("WithNoCache call blocked on in-flight cached read")
+		}
+
+		if freshRes.err != nil {
+			t.Fatalf("WithNoCache call failed: %v", freshRes.err)
+		}
+		if len(freshRes.list) != 1 || freshRes.list[0].SerialNumber != "FRESH-SN" {
+			t.Errorf("WithNoCache result = %+v, want FRESH-SN", freshRes.list)
+		}
+		if got := snmpWalks.Load(); got != 1 {
+			t.Errorf("SNMP BulkWalk calls = %d, want 1", got)
+		}
+
+		close(releaseCacheRead)
+		cachedRes := <-cachedResCh
+		if cachedRes.err != nil {
+			t.Fatalf("cached call failed: %v", cachedRes.err)
+		}
+		if len(cachedRes.list) != 1 || cachedRes.list[0].SerialNumber != "STALE-SN" {
+			t.Errorf("cached result = %+v, want STALE-SN", cachedRes.list)
+		}
+	})
+
+	t.Run("cached_read_does_not_block_on_inflight_nocache_read", func(t *testing.T) {
+		cfg := createTestConfig()
+		walkStarted := make(chan struct{})
+		releaseWalk := make(chan struct{})
+		defer func() {
+			select {
+			case <-releaseWalk:
+			default:
+				close(releaseWalk)
+			}
+		}()
+
+		snmpRepo := &mockSnmpRepository{
+			BulkWalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+				close(walkStarted)
+				<-releaseWalk
+				return walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("FreshONU")})
+			},
+			GetFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+				return &gosnmp.SnmpPacket{
+					Variables: []gosnmp.SnmpPDU{
+						{Name: oids[0], Type: gosnmp.OctetString, Value: []byte("FRESH-SN")},
+					},
+				}, nil
+			},
+		}
+		redisRepo := &mockRedisRepository{
+			GetONUSerialListFunc: func(ctx context.Context, key string) ([]model.OnuSerialNumber, error) {
+				return []model.OnuSerialNumber{
+					{Board: 1, PON: 1, ID: 1, SerialNumber: "CACHED-SN"},
+				}, nil
+			},
+		}
+
+		uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+
+		type callResult struct {
+			list []model.OnuSerialNumber
+			err  error
+		}
+		freshResCh := make(chan callResult, 1)
+		go func() {
+			list, err := uc.GetOnuIDAndSerialNumber(WithNoCache(context.Background()), 1, 1)
+			freshResCh <- callResult{list: list, err: err}
+		}()
+
+		select {
+		case <-walkStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for WithNoCache walk to start")
+		}
+
+		cachedResCh := make(chan callResult, 1)
+		go func() {
+			list, err := uc.GetOnuIDAndSerialNumber(context.Background(), 1, 1)
+			cachedResCh <- callResult{list: list, err: err}
+		}()
+
+		var cachedRes callResult
+		select {
+		case cachedRes = <-cachedResCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("cached read blocked on in-flight WithNoCache read")
+		}
+
+		if cachedRes.err != nil {
+			t.Fatalf("cached call failed: %v", cachedRes.err)
+		}
+		if len(cachedRes.list) != 1 || cachedRes.list[0].SerialNumber != "CACHED-SN" {
+			t.Errorf("cached result = %+v, want CACHED-SN", cachedRes.list)
+		}
+
+		close(releaseWalk)
+		freshRes := <-freshResCh
+		if freshRes.err != nil {
+			t.Fatalf("WithNoCache call failed: %v", freshRes.err)
+		}
+		if len(freshRes.list) != 1 || freshRes.list[0].SerialNumber != "FRESH-SN" {
+			t.Errorf("WithNoCache result = %+v, want FRESH-SN", freshRes.list)
+		}
+	})
 }
