@@ -117,6 +117,8 @@ via SNMP before sending to eliminate false alarms.
 
 Each ONU appears only once per batch, keyed by `Board-PON-OnuID`.
 If multiple traps arrive for the same ONU, the entry is updated (not duplicated).
+An RX power alert does not replace a queued status alarm for the same ONU. A
+status alarm does replace a queued RX power alert.
 
 ### Cache Invalidation
 
