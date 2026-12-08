@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checked again on the next flush, for up to 24 hours. A flush stops after 3
   failed checks in a row. An alarm whose severity changed moves to the matching
   queue instead of being dropped.
+- **Alarms were lost when the webhook was down.** The batcher removed alarms, or
+  marked them as notified, before sending them. They now stay queued until the
+  webhook answers 2xx and are retried on the next flush after a network error,
+  5xx, 408 or 429. Other 4xx responses drop the batch with an error log.
 - CI image builds now pass `APP_VERSION`, `APP_COMMIT` and `APP_BUILD_TIME`
   to the Dockerfile, so images report the tag (tag builds) or the short SHA
   (main builds) instead of `dev`.
