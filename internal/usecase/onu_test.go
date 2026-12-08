@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -625,7 +626,11 @@ func TestGetByBoardIDAndPonIDWithPagination_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg)
-	result, count := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 1, 1, 1, 5)
+	result, count, err := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 1, 1, 1, 5)
+
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
 
 	if count == 0 {
 		t.Error("Expected non-zero count")
@@ -2472,7 +2477,11 @@ func TestGetByBoardIDAndPonIDWithPagination_InvalidConfig(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg)
-	result, count := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 99, 99, 1, 10) // Invalid board/pon
+	result, count, err := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 99, 99, 1, 10) // Invalid board/pon
+
+	if err == nil {
+		t.Error("Expected an error")
+	}
 
 	if result != nil {
 		t.Error("Expected nil result for invalid config")
@@ -2502,7 +2511,11 @@ func TestGetByBoardIDAndPonIDWithPagination_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg)
-	result, count := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 1, 1, 1, 10)
+	result, count, err := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 1, 1, 1, 10)
+
+	if err == nil {
+		t.Error("Expected an error")
+	}
 
 	if result != nil {
 		t.Error("Expected nil result for SNMP error")
@@ -2546,7 +2559,97 @@ func TestGetByBoardIDAndPonIDWithPagination_OutOfRange(t *testing.T) {
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg)
 	// Page 10 with size 10 = startIndex 90, but we only have 2 ONUs
-	result, count := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 1, 1, 10, 10)
+	result, count, err := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 1, 1, 10, 10)
+
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	// Should return empty list but with total count
+	if count != 2 {
+		t.Errorf("Expected count 2, got %d", count)
+	}
+	if len(result) != 0 {
+		t.Errorf("Expected 0 results for out of range page, got %d", len(result))
+	}
+}
+
+// The page right after the last full page starts exactly at the ONU count
+func TestGetByBoardIDAndPonIDWithPagination_PageAfterLastFullPage(t *testing.T) {
+	cfg := &config.Config{
+		OltCfg: config.OltConfig{
+			BaseOID1: "1.3.6.1.4.1",
+		},
+		BoardPonMap: make(map[config.BoardPonKey]*config.BoardPonConfig),
+	}
+	cfg.BoardPonMap[config.BoardPonKey{BoardID: 1, PonID: 1}] = &config.BoardPonConfig{
+		OnuIDNameOID: ".1.1.1",
+	}
+
+	snmpRepo := &mockSnmpRepository{
+		WalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+			for _, id := range []string{".1", ".2"} {
+				if err := walkFunc(gosnmp.SnmpPDU{Name: oid + id, Type: gosnmp.OctetString, Value: []byte("ONU")}); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+
+	usecase := NewOnuUsecase(snmpRepo, &mockRedisRepository{}, cfg)
+	result, count, err := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 1, 1, 3, 1)
+
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if count != 2 {
+		t.Errorf("Expected count 2, got %d", count)
+	}
+	if len(result) != 0 {
+		t.Errorf("Expected 0 results, got %d", len(result))
+	}
+}
+
+// A page number large enough to overflow (page-1)*pageSize must not panic
+func TestGetByBoardIDAndPonIDWithPagination_HugePage(t *testing.T) {
+	cfg := &config.Config{
+		OltCfg: config.OltConfig{
+			BaseOID1: "1.3.6.1.4.1",
+		},
+		BoardPonMap: make(map[config.BoardPonKey]*config.BoardPonConfig),
+	}
+	cfg.BoardPonMap[config.BoardPonKey{BoardID: 1, PonID: 1}] = &config.BoardPonConfig{
+		OnuIDNameOID: ".1.1.1",
+	}
+
+	// Return only 2 ONUs
+	callCount := 0
+	snmpRepo := &mockSnmpRepository{
+		WalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+			if err := walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("ONU1")}); err != nil {
+				return err
+			}
+			return walkFunc(gosnmp.SnmpPDU{Name: oid + ".2", Type: gosnmp.OctetString, Value: []byte("ONU2")})
+		},
+		GetFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+			callCount++
+			return &gosnmp.SnmpPacket{
+				Variables: []gosnmp.SnmpPDU{
+					{Name: oids[0], Type: gosnmp.OctetString, Value: []byte("test")},
+				},
+			}, nil
+		},
+	}
+	redisRepo := &mockRedisRepository{}
+
+	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+	// Page 10 with size 10 = startIndex 90, but we only have 2 ONUs
+	result, count, err := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 1, 1, math.MaxInt, 10)
+
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
 
 	// Should return empty list but with total count
 	if count != 2 {
@@ -2677,7 +2780,11 @@ func TestGetByBoardIDAndPonIDWithPagination_PartialPage(t *testing.T) {
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg)
 	// Page 1 with size 10 = startIndex 0, endIndex should be adjusted to 3 (not 10)
-	result, count := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 1, 1, 1, 10)
+	result, count, err := usecase.GetByBoardIDAndPonIDWithPagination(context.Background(), 1, 1, 1, 10)
+
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
 
 	if count != 3 {
 		t.Errorf("Expected count 3, got %d", count)

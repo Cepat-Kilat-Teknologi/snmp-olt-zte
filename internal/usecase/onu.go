@@ -62,15 +62,15 @@ func GenerateONUDetailRedisKey(boardID, ponID, onuID int) string {
 
 // OnuUseCaseInterface is an interface that represents the auth's usecase contract
 type OnuUseCaseInterface interface {
-	GetByBoardIDAndPonID(ctx context.Context, boardID, ponID int) ([]model.ONUInfoPerBoard, error)                             // Get ONU info by board and PON
-	GetByBoardIDPonIDAndOnuID(ctx context.Context, boardID, ponID, onuID int) (model.ONUCustomerInfo, error)                   // Get specific ONU info
-	GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]model.OnuID, error)                                              // Get empty ONU IDs
-	GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID int) ([]model.OnuSerialNumber, error)                          // Get ONU IDs and serial numbers
-	UpdateEmptyOnuID(ctx context.Context, boardID, ponID int) error                                                            // Update empty ONU IDs cache
-	GetByBoardIDAndPonIDWithPagination(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int) // Get paginated ONU info
-	DeleteCache(ctx context.Context, boardID, ponID int) error                                                                 // Delete cache for specific board/pon
-	InvalidateONUCache(ctx context.Context, boardID, ponID, onuID int) error                                                   // Invalidate ONU detail + board/pon cache for fresh SNMP query
-	GetUplinkTopology(ctx context.Context) (*model.UplinkTopology, error)                                                      // Auto-detect cards + uplink ethernet ports via standard MIBs (read-only)
+	GetByBoardIDAndPonID(ctx context.Context, boardID, ponID int) ([]model.ONUInfoPerBoard, error)                                    // Get ONU info by board and PON
+	GetByBoardIDPonIDAndOnuID(ctx context.Context, boardID, ponID, onuID int) (model.ONUCustomerInfo, error)                          // Get specific ONU info
+	GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]model.OnuID, error)                                                     // Get empty ONU IDs
+	GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID int) ([]model.OnuSerialNumber, error)                                 // Get ONU IDs and serial numbers
+	UpdateEmptyOnuID(ctx context.Context, boardID, ponID int) error                                                                   // Update empty ONU IDs cache
+	GetByBoardIDAndPonIDWithPagination(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int, error) // Get paginated ONU info
+	DeleteCache(ctx context.Context, boardID, ponID int) error                                                                        // Delete cache for specific board/pon
+	InvalidateONUCache(ctx context.Context, boardID, ponID, onuID int) error                                                          // Invalidate ONU detail + board/pon cache for fresh SNMP query
+	GetUplinkTopology(ctx context.Context) (*model.UplinkTopology, error)                                                             // Auto-detect cards + uplink ethernet ports via standard MIBs (read-only)
 	PreWarmCache(ctx context.Context)
 }
 
@@ -726,19 +726,22 @@ func (u *onuUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID int) e
 
 func (u *onuUsecase) GetByBoardIDAndPonIDWithPagination(
 	ctx context.Context, boardID, ponID, pageIndex, pageSize int,
-) ([]model.ONUInfoPerBoard, int) {
+) ([]model.ONUInfoPerBoard, int, error) {
 	// Get full ONU list (cached via Redis or fresh from SNMP)
 	allOnus, err := u.GetByBoardIDAndPonID(ctx, boardID, ponID)
 	if err != nil {
-		return nil, 0
+		return nil, 0, err
 	}
 
 	count := len(allOnus)
 
-	// Calculate pagination bounds
+	// Compare by division first: a huge page number would overflow the multiplication.
+	if pageIndex-1 > count/pageSize {
+		return []model.ONUInfoPerBoard{}, count, nil
+	}
 	startIndex := (pageIndex - 1) * pageSize
 	if startIndex >= count {
-		return []model.ONUInfoPerBoard{}, count
+		return []model.ONUInfoPerBoard{}, count, nil
 	}
 
 	endIndex := startIndex + pageSize
@@ -746,7 +749,7 @@ func (u *onuUsecase) GetByBoardIDAndPonIDWithPagination(
 		endIndex = count
 	}
 
-	return allOnus[startIndex:endIndex], count
+	return allOnus[startIndex:endIndex], count, nil
 }
 
 func (u *onuUsecase) getName(OnuIDNameOID, onuID string) (string, error) {

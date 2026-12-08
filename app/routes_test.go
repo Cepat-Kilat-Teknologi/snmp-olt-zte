@@ -37,8 +37,8 @@ func (m *mockOnuUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID in
 	return nil
 }
 
-func (m *mockOnuUsecase) GetByBoardIDAndPonIDWithPagination(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int) {
-	return nil, 0
+func (m *mockOnuUsecase) GetByBoardIDAndPonIDWithPagination(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int, error) {
+	return nil, 0, nil
 }
 
 func (m *mockOnuUsecase) DeleteCache(ctx context.Context, boardID, ponID int) error {
