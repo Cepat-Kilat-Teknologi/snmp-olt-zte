@@ -227,7 +227,7 @@ func (b *Batcher) flushSeverity(sev Severity) {
 	toRemove := make(map[string]*batcherEntry)
 	verifyFailures := 0
 	list := make([]model.TrapEvent, 0, len(keys))
-	var notifiedKeys []string
+	var sent []*batcherEntry // queue entries behind list, in the same order
 
 	for _, key := range keys {
 		b.mu.Lock()
@@ -340,7 +340,7 @@ func (b *Batcher) flushSeverity(sev Severity) {
 			e.SerialNumber = detail.SerialNumber
 		}
 		list = append(list, e)
-		notifiedKeys = append(notifiedKeys, key)
+		sent = append(sent, entry)
 	}
 
 	// Clean up recovered/changed ONUs
@@ -358,44 +358,56 @@ func (b *Batcher) flushSeverity(sev Severity) {
 		return
 	}
 
-	// Mark notified entries with timestamp
-	b.mu.Lock()
-	now := time.Now()
-	for _, key := range notifiedKeys {
-		if entry, ok := entries[key]; ok {
-			entry.lastNotified = now
-			entry.event = list[0]
-			for _, ev := range list {
-				if onuKey(ev) == key {
-					entry.event = ev
-					break
-				}
-			}
-		}
-	}
-	// If no repeat configured, remove after send
-	if repeatInterval <= 0 {
-		for _, key := range notifiedKeys {
-			delete(entries, key)
-		}
-	}
-	b.mu.Unlock()
-
 	logger.Info("batcher_flushing",
 		zap.String("severity", severityLabel(sev)),
 		zap.Int("count", len(list)))
 
+	if err := b.sendBatch(sev, list); err != nil {
+		if !errors.Is(err, errWebhookRejected) {
+			logger.Warn("batcher_send_failed_keeping_alarms",
+				zap.Error(err),
+				zap.String("severity", severityLabel(sev)),
+				zap.Int("count", len(list)))
+			return
+		}
+		logger.Error("batcher_alarms_rejected_by_webhook",
+			zap.Error(err),
+			zap.String("severity", severityLabel(sev)),
+			zap.Int("count", len(list)))
+	}
+
+	// Mark the entries as notified, or remove them if no repeat is configured.
+	// An entry replaced by a newer event during the flush is left alone.
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	for i, entry := range sent {
+		key := onuKey(list[i])
+		if entries[key] != entry {
+			continue
+		}
+		if repeatInterval <= 0 {
+			delete(entries, key)
+			continue
+		}
+		entry.lastNotified = now
+		entry.event = list[i]
+	}
+}
+
+// sendBatch delivers a batch. It returns nil when there is nothing to retry:
+// the batch was sent, the webhook is disabled, or the batch cannot be formatted.
+func (b *Batcher) sendBatch(sev Severity, list []model.TrapEvent) error {
 	wc := resolveWebhook(b.webhook)
 	if wc == nil {
-		return // webhook disabled / not configured
+		return nil
 	}
 	payload, err := wc.formatter.FormatBatch(sev, list)
 	if err != nil {
 		logger.Error("batcher_format_failed",
 			zap.Error(err),
 			zap.String("severity", severityLabel(sev)))
-		return
+		return nil //nolint:nilerr // formatting the same events again fails the same way
 	}
-
-	wc.sendPayload(payload)
+	return wc.sendPayload(payload)
 }

@@ -144,6 +144,14 @@ next flush. It is sent only after the status is confirmed.
 - An alarm whose checks keep failing for 24 hours is dropped with a warning.
 - If the confirmed status has another severity, the alarm moves to that queue.
 
+### Failed Webhook Delivery
+
+After `TRAP_WEBHOOK_RETRIES` attempts, the batch stays queued and is re-verified
+and sent again on the next flush. This covers network errors, 5xx, 408 and 429.
+Other 4xx responses drop the batch with an error log. The queue is in memory, so
+a restart still clears it. If the webhook accepts a message but its response is
+lost, the alarm can arrive twice.
+
 ### Multi-Platform Formatter
 
 Auto-detect platform dari URL, override via `TRAP_WEBHOOK_TYPE`:

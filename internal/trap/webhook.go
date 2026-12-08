@@ -14,6 +14,10 @@ import (
 	"go.uber.org/zap"
 )
 
+// errWebhookRejected marks a response that sending the same request again will
+// not change, such as a malformed payload or a revoked credential.
+var errWebhookRejected = errors.New("webhook rejected the request")
+
 // WebhookClient sends trap events to external webhook URLs
 type WebhookClient struct {
 	url        string
@@ -47,11 +51,12 @@ func (w *WebhookClient) Send(event model.TrapEvent) {
 		return
 	}
 
-	w.sendPayload(payload)
+	_ = w.sendPayload(payload) // already logged
 }
 
-// sendPayload sends raw payload bytes to the webhook URL with retry
-func (w *WebhookClient) sendPayload(payload []byte) {
+// sendPayload sends raw payload bytes to the webhook URL with retry. It returns
+// the last error when no attempt got a 2xx response.
+func (w *WebhookClient) sendPayload(payload []byte) error {
 	contentType := w.formatter.ContentType()
 
 	var lastErr error
@@ -79,10 +84,13 @@ func (w *WebhookClient) sendPayload(payload []byte) {
 				zap.String("url", redactURL(w.url)),
 				zap.Int("status", resp.StatusCode),
 				zap.Int("payload_bytes", len(payload)))
-			return
+			return nil
 		}
 
 		lastErr = fmt.Errorf("webhook returned status %d", resp.StatusCode)
+		if isRejection(resp.StatusCode) {
+			lastErr = fmt.Errorf("%w: status %d", errWebhookRejected, resp.StatusCode)
+		}
 		logger.Error("webhook_non_2xx_status",
 			zap.Int("status", resp.StatusCode),
 			zap.Int("attempt", attempt))
@@ -92,6 +100,13 @@ func (w *WebhookClient) sendPayload(payload []byte) {
 		zap.Error(lastErr),
 		zap.String("url", redactURL(w.url)),
 		zap.Int("retries", w.maxRetries))
+	return lastErr
+}
+
+// isRejection reports whether status is a 4xx that is not worth retrying later.
+func isRejection(status int) bool {
+	return status >= 400 && status < 500 &&
+		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
 }
 
 // redactURL keeps only the scheme and host of a webhook URL. Telegram, Discord
