@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Webhook logs no longer contain the webhook URL path. Telegram, Discord and
+  Slack URLs carry the credential there, and it was logged on every successful
+  send and every network error. Only the scheme and host are logged now.
+  Rotate the webhook credential if older logs were readable by others.
 - The audit log `ip` no longer comes from a client-supplied `X-Forwarded-For`
   or `X-Real-IP`. Both were read from any caller (leftmost XFF entry), so a
   caller could write its own audit IP. They are now honored only when the TCP
