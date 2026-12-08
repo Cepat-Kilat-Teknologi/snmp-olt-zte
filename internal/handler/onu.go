@@ -313,7 +313,16 @@ func (o *OnuHandler) GetByBoardIDAndPonIDWithPaginate(w http.ResponseWriter, r *
 	)
 
 	// Call usecase to get paginated data
-	item, count := o.ponUsecase.GetByBoardIDAndPonIDWithPagination(r.Context(), boardIDInt, ponIDInt, pageIndex, pageSize)
+	item, count, err := o.ponUsecase.GetByBoardIDAndPonIDWithPagination(r.Context(), boardIDInt, ponIDInt, pageIndex, pageSize)
+	if err != nil {
+		log.Error("failed_to_get_onu_info_from_snmp",
+			zap.Error(err),
+			zap.Int("board_id", boardIDInt),
+			zap.Int("pon_id", ponIDInt),
+		)
+		utils.HandleError(w, r, err)
+		return
+	}
 
 	// Check if no items found
 	if len(item) == 0 {

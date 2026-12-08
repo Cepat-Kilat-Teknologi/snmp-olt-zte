@@ -19,7 +19,7 @@ type mockOnuUsecase struct {
 	GetEmptyOnuIDFunc                      func(ctx context.Context, boardID, ponID int) ([]model.OnuID, error)
 	GetOnuIDAndSerialNumberFunc            func(ctx context.Context, boardID, ponID int) ([]model.OnuSerialNumber, error)
 	UpdateEmptyOnuIDFunc                   func(ctx context.Context, boardID, ponID int) error
-	GetByBoardIDAndPonIDWithPaginationFunc func(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int)
+	GetByBoardIDAndPonIDWithPaginationFunc func(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int, error)
 	DeleteCacheFunc                        func(ctx context.Context, boardID, ponID int) error
 	InvalidateONUCacheFunc                 func(ctx context.Context, boardID, ponID, onuID int) error
 	GetUplinkTopologyFunc                  func(ctx context.Context) (*model.UplinkTopology, error)
@@ -60,11 +60,11 @@ func (m *mockOnuUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID in
 	return nil
 }
 
-func (m *mockOnuUsecase) GetByBoardIDAndPonIDWithPagination(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int) {
+func (m *mockOnuUsecase) GetByBoardIDAndPonIDWithPagination(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int, error) {
 	if m.GetByBoardIDAndPonIDWithPaginationFunc != nil {
 		return m.GetByBoardIDAndPonIDWithPaginationFunc(ctx, boardID, ponID, page, pageSize)
 	}
-	return nil, 0
+	return nil, 0, nil
 }
 
 func (m *mockOnuUsecase) DeleteCache(ctx context.Context, boardID, ponID int) error {
@@ -458,8 +458,8 @@ func TestOnuHandler_GetByBoardIDAndPonIDWithPaginate_Success(t *testing.T) {
 	}
 
 	usecase := &mockOnuUsecase{
-		GetByBoardIDAndPonIDWithPaginationFunc: func(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int) {
-			return expectedData, 10
+		GetByBoardIDAndPonIDWithPaginationFunc: func(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int, error) {
+			return expectedData, 10, nil
 		},
 	}
 
@@ -480,9 +480,9 @@ func TestOnuHandler_GetByBoardIDAndPonIDWithPaginate_Success(t *testing.T) {
 
 func TestOnuHandler_GetByBoardIDAndPonIDWithPaginate_NotFound(t *testing.T) {
 	usecase := &mockOnuUsecase{
-		GetByBoardIDAndPonIDWithPaginationFunc: func(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int) {
+		GetByBoardIDAndPonIDWithPaginationFunc: func(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int, error) {
 			// Return empty list
-			return []model.ONUInfoPerBoard{}, 0
+			return []model.ONUInfoPerBoard{}, 0, nil
 		},
 	}
 
@@ -498,6 +498,27 @@ func TestOnuHandler_GetByBoardIDAndPonIDWithPaginate_NotFound(t *testing.T) {
 
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("Expected status Not Found, got %d", rr.Code)
+	}
+}
+
+func TestOnuHandler_GetByBoardIDAndPonIDWithPaginate_UsecaseError(t *testing.T) {
+	usecase := &mockOnuUsecase{
+		GetByBoardIDAndPonIDWithPaginationFunc: func(ctx context.Context, boardID, ponID, page, pageSize int) ([]model.ONUInfoPerBoard, int, error) {
+			return nil, 0, errors.New("snmp timeout")
+		},
+	}
+
+	handler := NewOnuHandler(usecase)
+
+	req := httptest.NewRequest("GET", "/api/v1/paginate/board/1/pon/1", nil)
+	ctx := context.WithValue(req.Context(), middleware.BoardIDKey, 1)
+	ctx = context.WithValue(ctx, middleware.PonIDKey, 1)
+
+	rr := httptest.NewRecorder()
+	handler.GetByBoardIDAndPonIDWithPaginate(rr, req.WithContext(ctx))
+
+	if rr.Code != http.StatusInternalServerError {
+		t.Errorf("Expected status 500, got %d", rr.Code)
 	}
 }
 
