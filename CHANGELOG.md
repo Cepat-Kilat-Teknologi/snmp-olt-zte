@@ -86,6 +86,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `gitleaks.yml` to `actions/checkout@v7`.
 
 ### Fixed
+- **SNMP cancellation and errors.** A canceled request stops waiting for SNMP,
+  including for a free pool slot. The health check no longer holds the registry
+  lock while pinging. ONU detail returns an error when every field read fails,
+  and logs one warning when only some fail.
 - **Cache refresh and invalidation.** At most one background refresh runs per
   board/PON, with a 90s limit and independent of the triggering request. A
   `?nocache=true` read no longer shares the result of a cached read that is in

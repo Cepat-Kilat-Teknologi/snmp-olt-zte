@@ -120,8 +120,8 @@ func cardRole(descr string) string {
 func (u *onuUsecase) GetUplinkTopology(ctx context.Context) (topo *model.UplinkTopology, err error) {
 	defer metrics.RecordSNMPOperation("walk", time.Now(), &err)
 
-	result, sgErr, _ := u.sg.Do(u.cacheKey("uplink_topology"), func() (interface{}, error) {
-		logger.WithRequestID(ctx).Info("fetching_uplink_topology_snmp_walk")
+	result, sgErr := u.doShared(ctx, u.cacheKey("uplink_topology"), func(workCtx context.Context) (interface{}, error) {
+		logger.WithRequestID(workCtx).Info("fetching_uplink_topology_snmp_walk")
 
 		// 1) ifName: keep only uplink ports (xgei_/gei_), keyed by ifIndex.
 		type portRow struct {
@@ -129,7 +129,7 @@ func (u *onuUsecase) GetUplinkTopology(ctx context.Context) (topo *model.UplinkT
 			kind string
 		}
 		ports := make(map[int]*portRow)
-		walkErr := u.snmpRepository.BulkWalk(config.OidIfName, func(pdu gosnmp.SnmpPDU) error {
+		walkErr := u.snmpRepository.BulkWalk(workCtx, config.OidIfName, func(pdu gosnmp.SnmpPDU) error {
 			idx := trailingIndex(pdu.Name)
 			if idx < 0 {
 				return nil
@@ -152,7 +152,7 @@ func (u *onuUsecase) GetUplinkTopology(ctx context.Context) (topo *model.UplinkT
 		oper := make(map[int]int)
 		speed := make(map[int]int)
 
-		if walkErr = u.snmpRepository.BulkWalk(config.OidIfAdminStatus, func(pdu gosnmp.SnmpPDU) error {
+		if walkErr = u.snmpRepository.BulkWalk(workCtx, config.OidIfAdminStatus, func(pdu gosnmp.SnmpPDU) error {
 			if idx := trailingIndex(pdu.Name); idx >= 0 {
 				if _, ok := ports[idx]; ok {
 					admin[idx] = toInt(pdu.Value)
@@ -163,7 +163,7 @@ func (u *onuUsecase) GetUplinkTopology(ctx context.Context) (topo *model.UplinkT
 			return nil, apperrors.NewSNMPError("walk", walkErr)
 		}
 
-		if walkErr = u.snmpRepository.BulkWalk(config.OidIfOperStatus, func(pdu gosnmp.SnmpPDU) error {
+		if walkErr = u.snmpRepository.BulkWalk(workCtx, config.OidIfOperStatus, func(pdu gosnmp.SnmpPDU) error {
 			if idx := trailingIndex(pdu.Name); idx >= 0 {
 				if _, ok := ports[idx]; ok {
 					oper[idx] = toInt(pdu.Value)
@@ -174,7 +174,7 @@ func (u *onuUsecase) GetUplinkTopology(ctx context.Context) (topo *model.UplinkT
 			return nil, apperrors.NewSNMPError("walk", walkErr)
 		}
 
-		if walkErr = u.snmpRepository.BulkWalk(config.OidIfHighSpeed, func(pdu gosnmp.SnmpPDU) error {
+		if walkErr = u.snmpRepository.BulkWalk(workCtx, config.OidIfHighSpeed, func(pdu gosnmp.SnmpPDU) error {
 			if idx := trailingIndex(pdu.Name); idx >= 0 {
 				if _, ok := ports[idx]; ok {
 					speed[idx] = toInt(pdu.Value)
@@ -187,7 +187,7 @@ func (u *onuUsecase) GetUplinkTopology(ctx context.Context) (topo *model.UplinkT
 
 		// 3) ENTITY-MIB: class (keep class==3) + descr, keyed by entIndex.
 		classByIdx := make(map[int]int)
-		if walkErr = u.snmpRepository.BulkWalk(config.OidEntPhysicalClass, func(pdu gosnmp.SnmpPDU) error {
+		if walkErr = u.snmpRepository.BulkWalk(workCtx, config.OidEntPhysicalClass, func(pdu gosnmp.SnmpPDU) error {
 			if idx := trailingIndex(pdu.Name); idx >= 0 {
 				classByIdx[idx] = toInt(pdu.Value)
 			}
@@ -197,7 +197,7 @@ func (u *onuUsecase) GetUplinkTopology(ctx context.Context) (topo *model.UplinkT
 		}
 
 		descrByIdx := make(map[int]string)
-		if walkErr = u.snmpRepository.BulkWalk(config.OidEntPhysicalDescr, func(pdu gosnmp.SnmpPDU) error {
+		if walkErr = u.snmpRepository.BulkWalk(workCtx, config.OidEntPhysicalDescr, func(pdu gosnmp.SnmpPDU) error {
 			if idx := trailingIndex(pdu.Name); idx >= 0 {
 				descrByIdx[idx] = pduString(pdu.Value)
 			}
@@ -255,7 +255,7 @@ func (u *onuUsecase) GetUplinkTopology(ctx context.Context) (topo *model.UplinkT
 			return out.Cards[i].Slot < out.Cards[j].Slot
 		})
 
-		logger.WithRequestID(ctx).Info("uplink_topology_detected",
+		logger.WithRequestID(workCtx).Info("uplink_topology_detected",
 			zap.Int("card_count", len(out.Cards)),
 			zap.Int("uplink_port_count", len(out.Ports)),
 		)

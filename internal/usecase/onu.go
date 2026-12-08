@@ -98,6 +98,37 @@ func (u *onuUsecase) cacheKey(base string) string {
 	return "olt_" + u.oltID + "_" + base
 }
 
+// doShared runs fn under singleflight with a context detached from the
+// triggering request and bounded by backgroundRefreshTimeout, so one caller
+// canceling does not fail other callers coalesced onto the same flight. Each
+// caller stops waiting as soon as its own ctx is done.
+func (u *onuUsecase) doShared(
+	ctx context.Context, key string, fn func(workCtx context.Context) (interface{}, error),
+) (interface{}, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ch := u.sg.DoChan(key, func() (res interface{}, err error) {
+		// singleflight re-panics DoChan work on its own goroutine, out of reach
+		// of the HTTP recoverer.
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Error("shared_work_panicked", zap.String("key", key), zap.Any("panic", r), zap.Stack("stack"))
+				err = fmt.Errorf("shared work panicked: %v", r)
+			}
+		}()
+		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundRefreshTimeout)
+		defer cancel()
+		return fn(workCtx)
+	})
+	select {
+	case shared := <-ch:
+		return shared.Val, shared.Err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // NewOnuUsecase will create an object that represents the auth usecase.
 // It uses no cache-key namespace (legacy single-OLT behavior).
 func NewOnuUsecase(
@@ -172,11 +203,11 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 	key := fmt.Sprintf("onuinfo-b%d-p%d", boardID, ponID) // Create unique key for singleflight
 
 	// Using simple flight to prevent duplicate SNMP requests
-	result, err, _ := u.sg.Do(key, func() (interface{}, error) {
+	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
 		// Get OLT config
 		oltConfig, err := u.getOltConfig(boardID, ponID) // Get OLT config based on Board ID and PON ID
 		if err != nil {
-			logger.WithRequestID(ctx).Error("olt_config_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+			logger.WithRequestID(workCtx).Error("olt_config_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 			return nil, err
 		}
 
@@ -184,19 +215,19 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 		redisKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeONUInfo, boardID, ponID))
 
 		// Check if data is already cached in Redis
-		cachedOnuData, err := u.redisRepository.GetONUInfoList(ctx, redisKey) // Get ONU Information from Redis
+		cachedOnuData, err := u.redisRepository.GetONUInfoList(workCtx, redisKey) // Get ONU Information from Redis
 		if err == nil && cachedOnuData != nil {
-			logger.WithRequestID(ctx).Info("onu_info_cache_hit", zap.String("redis_key", redisKey))
+			logger.WithRequestID(workCtx).Info("onu_info_cache_hit", zap.String("redis_key", redisKey))
 
 			// Background refresh if TTL is low. Deduplicated via singleflight so
 			// at most one refresh per board/PON runs at a time, using a bounded
 			// context detached from the caller so it survives HTTP completion
 			// without leaking on a stalled OLT.
-			ttl, ttlErr := u.redisRepository.GetTTL(ctx, redisKey)
+			ttl, ttlErr := u.redisRepository.GetTTL(workCtx, redisKey)
 			if ttlErr == nil && ttl > 0 && ttl < time.Duration(u.cfg.CacheCfg.ONUInfoTTL/5)*time.Second {
 				refreshKey := fmt.Sprintf("refresh-onuinfo-b%d-p%d", boardID, ponID)
 				u.sg.DoChan(refreshKey, func() (interface{}, error) {
-					refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundRefreshTimeout)
+					refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(workCtx), backgroundRefreshTimeout)
 					defer cancel()
 					logger.Info("background_cache_refresh_triggered", zap.String("redis_key", redisKey))
 					u.refreshONUInfoCache(refreshCtx, boardID, ponID, oltConfig, redisKey)
@@ -208,11 +239,11 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 		}
 
 		// SNMP Walk to get Information from OLT Board and PON
-		logger.WithRequestID(ctx).Info("fetching_onu_information_snmp_walk", zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+		logger.WithRequestID(workCtx).Info("fetching_onu_information_snmp_walk", zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 		// Create a map to store SNMP Walk results
 		snmpDataMap := make(map[string]gosnmp.SnmpPDU)
 		// Perform SNMP Walk to get ONU ID and Name using snmpRepository Walk method with timeout context parameter
-		err = u.snmpRepository.BulkWalk(oltConfig.BaseOID+oltConfig.OnuIDNameOID, func(pdu gosnmp.SnmpPDU) error {
+		err = u.snmpRepository.BulkWalk(workCtx, oltConfig.BaseOID+oltConfig.OnuIDNameOID, func(pdu gosnmp.SnmpPDU) error {
 			snmpDataMap[utils.ExtractONUID(pdu.Name)] = pdu // Store PDU in map with ONU ID as key
 			return nil
 		})
@@ -242,7 +273,7 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 				u.cfg.OltCfg.BaseOID1 + oltConfig.OnuStatusOID + "." + onuIDStr,
 			}
 
-			batchResult, err := u.snmpRepository.Get(batchOIDs)
+			batchResult, err := u.snmpRepository.Get(workCtx, batchOIDs)
 			if err == nil && len(batchResult.Variables) >= 4 {
 				onuInfo.OnuType = utils.ExtractName(batchResult.Variables[0].Value)
 				onuInfo.SerialNumber = utils.ExtractSerialNumber(batchResult.Variables[1].Value)
@@ -265,13 +296,13 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 		// Balanced: 600s (10min) - fresh enough while maintaining a good cache hit rate.
 		// Detached context: the walk is done, so don't abort the cache write if the
 		// original caller went away (see the serial-list save for the full rationale).
-		saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(workCtx), 5*time.Second)
 		err = u.redisRepository.SaveONUInfoList(saveCtx, redisKey, u.cfg.CacheCfg.ONUInfoTTL, onuInformationList)
 		cancelSave()
 		if err != nil {
-			logger.WithRequestID(ctx).Error("redis_save_onu_info_failed", zap.Error(err), zap.String("redis_key", redisKey))
+			logger.WithRequestID(workCtx).Error("redis_save_onu_info_failed", zap.Error(err), zap.String("redis_key", redisKey))
 		} else {
-			logger.WithRequestID(ctx).Info("onu_info_saved_to_redis", zap.String("redis_key", redisKey))
+			logger.WithRequestID(workCtx).Info("onu_info_saved_to_redis", zap.String("redis_key", redisKey))
 		}
 
 		// Return the ONU information list
@@ -294,7 +325,7 @@ func (u *onuUsecase) refreshONUInfoCache(ctx context.Context, boardID, ponID int
 	}
 
 	snmpDataMap := make(map[string]gosnmp.SnmpPDU)
-	err := u.snmpRepository.BulkWalk(oltConfig.BaseOID+oltConfig.OnuIDNameOID, func(pdu gosnmp.SnmpPDU) error {
+	err := u.snmpRepository.BulkWalk(ctx, oltConfig.BaseOID+oltConfig.OnuIDNameOID, func(pdu gosnmp.SnmpPDU) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -325,7 +356,7 @@ func (u *onuUsecase) refreshONUInfoCache(ctx context.Context, boardID, ponID int
 			u.cfg.OltCfg.BaseOID1 + oltConfig.OnuRxPowerOID + "." + onuIDStr + SNMPOIDSuffix,
 			u.cfg.OltCfg.BaseOID1 + oltConfig.OnuStatusOID + "." + onuIDStr,
 		}
-		batchResult, err := u.snmpRepository.Get(batchOIDs)
+		batchResult, err := u.snmpRepository.Get(ctx, batchOIDs)
 		if err == nil && len(batchResult.Variables) >= 4 {
 			onuInfo.OnuType = utils.ExtractName(batchResult.Variables[0].Value)
 			onuInfo.SerialNumber = utils.ExtractSerialNumber(batchResult.Variables[1].Value)
@@ -358,10 +389,10 @@ func (u *onuUsecase) GetByBoardIDPonIDAndOnuID(ctx context.Context, boardID, pon
 	key := fmt.Sprintf("onu:%d:%d:%d", boardID, ponID, onuID)
 
 	// Using simple flight to prevent duplicate SNMP requests
-	result, err, _ := u.sg.Do(key, func() (interface{}, error) {
+	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
 		oltConfig, err := u.getOltConfig(boardID, ponID) // Get OLT config based on Board ID and PON ID
 		if err != nil {
-			logger.WithRequestID(ctx).Error("olt_config_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+			logger.WithRequestID(workCtx).Error("olt_config_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 			return model.ONUCustomerInfo{}, err
 		}
 
@@ -375,22 +406,24 @@ func (u *onuUsecase) GetByBoardIDPonIDAndOnuID(ctx context.Context, boardID, pon
 		var onuInformationList model.ONUCustomerInfo   // Create a variable to store ONU information
 		snmpDataMap := make(map[string]gosnmp.SnmpPDU) // Create a map to store SNMP Walk results
 
-		logger.WithRequestID(ctx).Info("fetching_onu_detail_snmp_walk",
+		logger.WithRequestID(workCtx).Info("fetching_onu_detail_snmp_walk",
 			zap.Int("board_id", boardID),
 			zap.Int("pon_id", ponID),
 			zap.Int("onu_id", onuID),
 		)
 
 		// Get ONU ID and Name using snmpRepository Walk method with timeout context parameter
-		err = u.snmpRepository.BulkWalk(oltConfig.BaseOID+oltConfig.OnuIDNameOID+"."+strconv.Itoa(onuID),
+		err = u.snmpRepository.BulkWalk(workCtx, oltConfig.BaseOID+oltConfig.OnuIDNameOID+"."+strconv.Itoa(onuID),
 			func(pdu gosnmp.SnmpPDU) error {
 				snmpDataMap[utils.ExtractONUID(pdu.Name)] = pdu // Extract ID and store PDU
 				return nil
 			})
 		if err != nil {
-			logger.WithRequestID(ctx).Error("snmp_walk_failed", zap.Error(err), zap.String("oid", oltConfig.BaseOID+oltConfig.OnuIDNameOID))
+			logger.WithRequestID(workCtx).Error("snmp_walk_failed", zap.Error(err), zap.String("oid", oltConfig.BaseOID+oltConfig.OnuIDNameOID))
 			return model.ONUCustomerInfo{}, apperrors.NewSNMPError("Walk", err) // Return SNMP error
 		}
+
+		const detailOIDCount = 11
 
 		// Loop through an SNMP data map to get ONU information based on ONU ID and ONU Name stored in a map before and store
 		for _, pdu := range snmpDataMap {
@@ -401,77 +434,109 @@ func (u *onuUsecase) GetByBoardIDPonIDAndOnuID(ctx context.Context, boardID, pon
 				ID:    utils.ExtractIDOnuID(pdu.Name), // Extract ID
 				Name:  utils.ExtractName(pdu.Value),   // Extract Name
 			}
+			onuIDStr := strconv.Itoa(onuInfo.ID)
+
+			var (
+				failedFields []string
+				lastErr      error
+			)
+			recordErr := func(field string, getErr error) {
+				failedFields = append(failedFields, field)
+				lastErr = getErr
+			}
 
 			// Sequential SNMP Gets (gosnmp is not thread-safe, parallel caused worse performance)
-			// Get Data ONU Type from SNMP Walk using the getONUType method
-			if onuType, err := u.getONUType(oltConfig.OnuTypeOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if onuType, err := u.getONUType(workCtx, oltConfig.OnuTypeOID, onuIDStr); err == nil {
 				onuInfo.OnuType = onuType
+			} else {
+				recordErr("onu_type", err)
 			}
 
-			// Get Data ONU Serial Number from SNMP Walk using the getSerialNumber method
-			if serial, err := u.getSerialNumber(oltConfig.OnuSerialNumberOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if serial, err := u.getSerialNumber(workCtx, oltConfig.OnuSerialNumberOID, onuIDStr); err == nil {
 				onuInfo.SerialNumber = serial
+			} else {
+				recordErr("serial_number", err)
 			}
 
-			// Get Data ONU RX Power from SNMP Walk using the getRxPower method
-			if rx, err := u.getRxPower(oltConfig.OnuRxPowerOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if rx, err := u.getRxPower(workCtx, oltConfig.OnuRxPowerOID, onuIDStr); err == nil {
 				onuInfo.RXPower = rx
+			} else {
+				recordErr("rx_power", err)
 			}
 
-			// Get Data ONU TX Power from SNMP Walk using getTxPower method
-			if tx, err := u.getTxPower(oltConfig.OnuTxPowerOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if tx, err := u.getTxPower(workCtx, oltConfig.OnuTxPowerOID, onuIDStr); err == nil {
 				onuInfo.TXPower = tx
+			} else {
+				recordErr("tx_power", err)
 			}
 
-			// Get Data ONU Status from SNMP Walk using getStatus method
-			if status, err := u.getStatus(oltConfig.OnuStatusOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if status, err := u.getStatus(workCtx, oltConfig.OnuStatusOID, onuIDStr); err == nil {
 				onuInfo.Status = status
+			} else {
+				recordErr("status", err)
 			}
 
-			// Get Data ONU IP Address from SNMP Walk using the getIPAddress method
-			if ip, err := u.getIPAddress(oltConfig.OnuIPAddressOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if ip, err := u.getIPAddress(workCtx, oltConfig.OnuIPAddressOID, onuIDStr); err == nil {
 				onuInfo.IPAddress = ip
+			} else {
+				recordErr("ip_address", err)
 			}
 
-			// Get Data ONU Description from SNMP Walk using the getDescription method
-			if desc, err := u.getDescription(oltConfig.OnuDescriptionOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if desc, err := u.getDescription(workCtx, oltConfig.OnuDescriptionOID, onuIDStr); err == nil {
 				onuInfo.Description = desc
+			} else {
+				recordErr("description", err)
 			}
 
-			// Get Data ONU Last Online from SNMP Walk using the getLastOnline method
-			if lastOnline, err := u.getLastOnline(oltConfig.OnuLastOnlineOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if lastOnline, err := u.getLastOnline(workCtx, oltConfig.OnuLastOnlineOID, onuIDStr); err == nil {
 				onuInfo.LastOnline = lastOnline
+			} else {
+				recordErr("last_online", err)
 			}
 
-			// Get Data ONU Last Offline from SNMP Walk using the getLastOffline method
-			if lastOffline, err := u.getLastOffline(oltConfig.OnuLastOfflineOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if lastOffline, err := u.getLastOffline(workCtx, oltConfig.OnuLastOfflineOID, onuIDStr); err == nil {
 				onuInfo.LastOffline = lastOffline
+			} else {
+				recordErr("last_offline", err)
 			}
 
-			// Get Data ONU Last Offline Reason from SNMP Walk using the getLastOfflineReason method
 			if uptime, err := u.getUptimeDuration(onuInfo.LastOnline); err == nil {
 				onuInfo.Uptime = uptime
 			}
 
-			// Get Data ONU Last Downtime Duration from SNMP Walk using the getLastDownDuration method
 			if downtime, err := u.getLastDownDuration(onuInfo.LastOffline, onuInfo.LastOnline); err == nil {
 				onuInfo.LastDownTimeDuration = downtime
 			}
 
-			// Get Data ONU Last Offline Reason from SNMP Walk using the getLastOfflineReason method
-			if reason, err := u.getLastOfflineReason(oltConfig.OnuLastOfflineReasonOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if reason, err := u.getLastOfflineReason(workCtx, oltConfig.OnuLastOfflineReasonOID, onuIDStr); err == nil {
 				onuInfo.LastOfflineReason = reason
+			} else {
+				recordErr("offline_reason", err)
 			}
 
-			// Get Data ONU GPON Optical Distance from SNMP Walk using getOnuGponOpticalDistance method
-			if dist, err := u.getOnuGponOpticalDistance(oltConfig.OnuGponOpticalDistanceOID, strconv.Itoa(onuInfo.ID)); err == nil {
+			if dist, err := u.getOnuGponOpticalDistance(workCtx, oltConfig.OnuGponOpticalDistanceOID, onuIDStr); err == nil {
 				onuInfo.GponOpticalDistance = dist
+			} else {
+				recordErr("gpon_optical_distance", err)
+			}
+
+			if len(failedFields) == detailOIDCount {
+				return model.ONUCustomerInfo{}, apperrors.NewSNMPError("Get", fmt.Errorf("all ONU detail OIDs failed: %w", lastErr))
+			}
+			if len(failedFields) > 0 {
+				logger.WithRequestID(workCtx).Warn("onu_detail_partial_snmp_errors",
+					zap.Int("board_id", boardID),
+					zap.Int("pon_id", ponID),
+					zap.Int("onu_id", onuInfo.ID),
+					zap.Strings("failed_fields", failedFields),
+				)
 			}
 
 			onuInformationList = onuInfo // Append ONU information to the onuInformationList
 		}
 
-		// No cache write: detail is always served live (see note above).
+		// No cache write: detail is always served live (see note above), and partial
+		// results are never cached.
 		return onuInformationList, nil // Return the ONU information list
 	})
 
@@ -487,11 +552,11 @@ func (u *onuUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]m
 	key := fmt.Sprintf("empty_onu_id:%d:%d", boardID, ponID)
 
 	// Using simple flight to prevent duplicate requests for the same data
-	result, err, _ := u.sg.Do(key, func() (interface{}, error) {
+	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
 		// Get OLT config based on Board ID and PON ID
 		oltConfig, err := u.getOltConfig(boardID, ponID)
 		if err != nil {
-			logger.WithRequestID(ctx).Error("olt_config_failed_empty_onu_id", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+			logger.WithRequestID(workCtx).Error("olt_config_failed_empty_onu_id", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 			return nil, err
 		}
 
@@ -499,9 +564,9 @@ func (u *onuUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]m
 		redisKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
 
 		// Try to get data from Redis using the GetOnuIDCtx method with context and Redis key as a parameter
-		cachedOnuData, err := u.redisRepository.GetOnuIDCtx(ctx, redisKey)
+		cachedOnuData, err := u.redisRepository.GetOnuIDCtx(workCtx, redisKey)
 		if err == nil && cachedOnuData != nil {
-			logger.WithRequestID(ctx).Info("empty_onu_ids_cache_hit", zap.String("redis_key", redisKey))
+			logger.WithRequestID(workCtx).Info("empty_onu_ids_cache_hit", zap.String("redis_key", redisKey))
 			// If data exists in Redis, return data from Redis
 			return cachedOnuData, nil
 		}
@@ -510,10 +575,10 @@ func (u *onuUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]m
 		snmpOID := oltConfig.BaseOID + oltConfig.OnuIDNameOID
 		emptyOnuIDList := make([]model.OnuID, 0) // Initialize an empty list
 
-		logger.WithRequestID(ctx).Info("fetching_empty_onu_ids_snmp_walk", zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+		logger.WithRequestID(workCtx).Info("fetching_empty_onu_ids_snmp_walk", zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 
 		// Perform SNMP Walk to get ONU ID and Name
-		err = u.snmpRepository.BulkWalk(snmpOID, func(pdu gosnmp.SnmpPDU) error {
+		err = u.snmpRepository.BulkWalk(workCtx, snmpOID, func(pdu gosnmp.SnmpPDU) error {
 			idOnuID := utils.ExtractIDOnuID(pdu.Name) // Extract ID
 			emptyOnuIDList = append(emptyOnuIDList, model.OnuID{
 				Board: boardID,
@@ -523,7 +588,7 @@ func (u *onuUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]m
 			return nil
 		})
 		if err != nil {
-			logger.WithRequestID(ctx).Error("snmp_walk_empty_onu_ids_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+			logger.WithRequestID(workCtx).Error("snmp_walk_empty_onu_ids_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 			return nil, err
 		}
 
@@ -554,13 +619,13 @@ func (u *onuUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]m
 		})
 
 		// Set data to Redis
-		err = u.redisRepository.SetOnuIDCtx(ctx, redisKey, u.cfg.CacheCfg.EmptyOnuIDTTL, emptyOnuIDList)
+		err = u.redisRepository.SetOnuIDCtx(workCtx, redisKey, u.cfg.CacheCfg.EmptyOnuIDTTL, emptyOnuIDList)
 		if err != nil {
-			logger.WithRequestID(ctx).Error("redis_save_empty_onu_ids_failed", zap.Error(err), zap.String("redis_key", redisKey))
+			logger.WithRequestID(workCtx).Error("redis_save_empty_onu_ids_failed", zap.Error(err), zap.String("redis_key", redisKey))
 			return nil, err
 		}
 
-		logger.WithRequestID(ctx).Info("empty_onu_ids_saved_to_redis", zap.String("redis_key", redisKey))
+		logger.WithRequestID(workCtx).Info("empty_onu_ids_saved_to_redis", zap.String("redis_key", redisKey))
 
 		return emptyOnuIDList, nil
 	})
@@ -597,11 +662,11 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 	key := fmt.Sprintf("onu_id_and_serial_number:%d:%d:nocache=%t", boardID, ponID, noCache)
 
 	// Using simple flight to prevent duplicate requests for the same data
-	result, err, _ := u.sg.Do(key, func() (interface{}, error) {
+	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
 		// Get OLT config based on Board ID and PON ID
 		oltConfig, err := u.getOltConfig(boardID, ponID)
 		if err != nil {
-			logger.WithRequestID(ctx).Error("olt_config_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+			logger.WithRequestID(workCtx).Error("olt_config_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 			return nil, err
 		}
 
@@ -612,9 +677,9 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 		// real state, not a possibly-stale snapshot.
 		redisKey := u.cacheKey(fmt.Sprintf("board_%d_pon_%d_serial_list", boardID, ponID))
 		if !noCache {
-			cached, cacheErr := u.redisRepository.GetONUSerialList(ctx, redisKey)
+			cached, cacheErr := u.redisRepository.GetONUSerialList(workCtx, redisKey)
 			if cacheErr == nil && cached != nil {
-				logger.WithRequestID(ctx).Info("onu_serial_list_cache_hit", zap.String("redis_key", redisKey))
+				logger.WithRequestID(workCtx).Info("onu_serial_list_cache_hit", zap.String("redis_key", redisKey))
 				return cached, nil
 			}
 		}
@@ -623,10 +688,10 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 		snmpOID := oltConfig.BaseOID + oltConfig.OnuIDNameOID
 		onuIDList := make([]model.OnuID, 0) // Initialize ID list
 
-		logger.WithRequestID(ctx).Info("fetching_onu_ids_and_serial_numbers_snmp_walk", zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+		logger.WithRequestID(workCtx).Info("fetching_onu_ids_and_serial_numbers_snmp_walk", zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 
 		// Perform SNMP BulkWalk to get ONU ID and Name
-		err = u.snmpRepository.BulkWalk(snmpOID, func(pdu gosnmp.SnmpPDU) error {
+		err = u.snmpRepository.BulkWalk(workCtx, snmpOID, func(pdu gosnmp.SnmpPDU) error {
 			idOnuID := utils.ExtractIDOnuID(pdu.Name) // Extract ID
 			onuIDList = append(onuIDList, model.OnuID{
 				Board: boardID,
@@ -636,7 +701,7 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 			return nil
 		})
 		if err != nil {
-			logger.WithRequestID(ctx).Error("snmp_walk_onu_ids_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+			logger.WithRequestID(workCtx).Error("snmp_walk_onu_ids_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 			return nil, err
 		}
 
@@ -646,7 +711,7 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 		// Loop through onuIDList to get ONU Serial Number
 		for _, onuInfo := range onuIDList {
 			// Get Data ONU Serial Number from SNMP Walk using the getSerialNumber method
-			onuSerialNumber, err := u.getSerialNumber(oltConfig.OnuSerialNumberOID, strconv.Itoa(onuInfo.ID))
+			onuSerialNumber, err := u.getSerialNumber(workCtx, oltConfig.OnuSerialNumberOID, strconv.Itoa(onuInfo.ID))
 			if err == nil {
 				onuSerialNumberList = append(onuSerialNumberList, model.OnuSerialNumber{
 					Board:        boardID,
@@ -668,9 +733,9 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 		// existence check, or a singleflight leader that gave up). Tying the save
 		// to the request context produced spurious "context canceled" errors and
 		// left the cache unpopulated.
-		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(workCtx), 5*time.Second)
 		if err := u.redisRepository.SaveONUSerialList(saveCtx, redisKey, u.cfg.CacheCfg.ONUInfoTTL, onuSerialNumberList); err != nil {
-			logger.WithRequestID(ctx).Error("redis_save_onu_serial_list_failed", zap.Error(err), zap.String("redis_key", redisKey))
+			logger.WithRequestID(workCtx).Error("redis_save_onu_serial_list_failed", zap.Error(err), zap.String("redis_key", redisKey))
 		}
 		cancel()
 
@@ -690,11 +755,11 @@ func (u *onuUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID int) e
 	key := fmt.Sprintf("update_empty_onu_id:%d:%d", boardID, ponID)
 
 	// Using simple flight to prevent duplicate requests for the same data
-	_, err, _ := u.sg.Do(key, func() (interface{}, error) {
+	_, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
 		// Get OLT config based on Board ID and PON ID
 		oltConfig, err := u.getOltConfig(boardID, ponID)
 		if err != nil {
-			logger.WithRequestID(ctx).Error("olt_config_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+			logger.WithRequestID(workCtx).Error("olt_config_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 			return nil, err
 		}
 
@@ -702,10 +767,10 @@ func (u *onuUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID int) e
 		snmpOID := oltConfig.BaseOID + oltConfig.OnuIDNameOID
 		emptyOnuIDList := make([]model.OnuID, 0) // Initialize an empty list
 
-		logger.WithRequestID(ctx).Info("updating_empty_onu_ids_snmp_walk", zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+		logger.WithRequestID(workCtx).Info("updating_empty_onu_ids_snmp_walk", zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
 
 		// Perform SNMP BulkWalk to get ONU ID and Name
-		err = u.snmpRepository.BulkWalk(snmpOID, func(pdu gosnmp.SnmpPDU) error {
+		err = u.snmpRepository.BulkWalk(workCtx, snmpOID, func(pdu gosnmp.SnmpPDU) error {
 			idOnuID := utils.ExtractIDOnuID(pdu.Name) // Extract ID
 			emptyOnuIDList = append(emptyOnuIDList, model.OnuID{
 				Board: boardID,
@@ -743,13 +808,13 @@ func (u *onuUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID int) e
 
 		// Set data to Redis using the SetOnuIDCtx method and helper function
 		redisKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
-		err = u.redisRepository.SetOnuIDCtx(ctx, redisKey, u.cfg.CacheCfg.EmptyOnuIDTTL, emptyOnuIDList)
+		err = u.redisRepository.SetOnuIDCtx(workCtx, redisKey, u.cfg.CacheCfg.EmptyOnuIDTTL, emptyOnuIDList)
 		if err != nil {
-			logger.WithRequestID(ctx).Error("redis_update_empty_onu_ids_failed", zap.Error(err), zap.String("redis_key", redisKey))
+			logger.WithRequestID(workCtx).Error("redis_update_empty_onu_ids_failed", zap.Error(err), zap.String("redis_key", redisKey))
 			return nil, apperrors.NewRedisError("Set", err) // Return Redis error
 		}
 
-		logger.WithRequestID(ctx).Info("empty_onu_ids_updated_in_redis", zap.String("redis_key", redisKey))
+		logger.WithRequestID(workCtx).Info("empty_onu_ids_updated_in_redis", zap.String("redis_key", redisKey))
 		return nil, nil
 	})
 
@@ -784,36 +849,36 @@ func (u *onuUsecase) GetByBoardIDAndPonIDWithPagination(
 	return allOnus[startIndex:endIndex], count, nil
 }
 
-func (u *onuUsecase) getName(OnuIDNameOID, onuID string) (string, error) {
+func (u *onuUsecase) getName(ctx context.Context, OnuIDNameOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID1 + OnuIDNameOID + "." + onuID // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)         // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)    // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
 	return utils.ExtractName(result.Variables[0].Value), nil // Extract and return name
 }
 
-func (u *onuUsecase) getONUType(OnuTypeOID, onuID string) (string, error) {
+func (u *onuUsecase) getONUType(ctx context.Context, OnuTypeOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID2 + OnuTypeOID + "." + onuID // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)       // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)  // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
 	return utils.ExtractName(result.Variables[0].Value), nil // Extract and return type
 }
 
-func (u *onuUsecase) getSerialNumber(OnuSerialNumberOID, onuID string) (string, error) {
+func (u *onuUsecase) getSerialNumber(ctx context.Context, OnuSerialNumberOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID1 + OnuSerialNumberOID + "." + onuID // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)               // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)          // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
 	return utils.ExtractSerialNumber(result.Variables[0].Value), nil // Extract and return a serial number
 }
 
-func (u *onuUsecase) getTxPower(OnuTxPowerOID, onuID string) (string, error) {
+func (u *onuUsecase) getTxPower(ctx context.Context, OnuTxPowerOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID2 + OnuTxPowerOID + "." + onuID + SNMPOIDSuffix // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)                          // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)                     // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
@@ -821,9 +886,9 @@ func (u *onuUsecase) getTxPower(OnuTxPowerOID, onuID string) (string, error) {
 	return power, nil                                               // Return power
 }
 
-func (u *onuUsecase) getRxPower(OnuRxPowerOID, onuID string) (string, error) {
+func (u *onuUsecase) getRxPower(ctx context.Context, OnuRxPowerOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID1 + OnuRxPowerOID + "." + onuID + SNMPOIDSuffix // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)                          // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)                     // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
@@ -831,36 +896,36 @@ func (u *onuUsecase) getRxPower(OnuRxPowerOID, onuID string) (string, error) {
 	return power, nil                                               // Return power
 }
 
-func (u *onuUsecase) getStatus(OnuStatusOID, onuID string) (string, error) {
+func (u *onuUsecase) getStatus(ctx context.Context, OnuStatusOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID1 + OnuStatusOID + "." + onuID // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)         // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)    // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
 	return utils.ExtractAndGetStatus(result.Variables[0].Value), nil // Extract and return status
 }
 
-func (u *onuUsecase) getIPAddress(OnuIPAddressOID, onuID string) (string, error) {
+func (u *onuUsecase) getIPAddress(ctx context.Context, OnuIPAddressOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID2 + OnuIPAddressOID + "." + onuID + SNMPOIDSuffix // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)                            // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)                       // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
 	return utils.ExtractName(result.Variables[0].Value), nil // Extract and return IP
 }
 
-func (u *onuUsecase) getDescription(OnuDescriptionOID, onuID string) (string, error) {
+func (u *onuUsecase) getDescription(ctx context.Context, OnuDescriptionOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID1 + OnuDescriptionOID + "." + onuID // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)              // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)         // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
 	return utils.ExtractName(result.Variables[0].Value), nil // Extract and return description
 }
 
-func (u *onuUsecase) getLastOnline(OnuLastOnlineOID, onuID string) (string, error) {
+func (u *onuUsecase) getLastOnline(ctx context.Context, OnuLastOnlineOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID1 + OnuLastOnlineOID + "." + onuID // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)             // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)        // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
@@ -872,13 +937,13 @@ func (u *onuUsecase) getLastOnline(OnuLastOnlineOID, onuID string) (string, erro
 	return utils.ConvertByteArrayToDateTime(value) // Convert to DateTime
 }
 
-func (u *onuUsecase) getLastOffline(OnuLastOfflineOID, onuID string) (string, error) {
+func (u *onuUsecase) getLastOffline(ctx context.Context, OnuLastOfflineOID, onuID string) (string, error) {
 	baseOID := u.cfg.OltCfg.BaseOID1                 // Get base OID
 	oid := baseOID + OnuLastOfflineOID + "." + onuID // Construct full OID
 	oids := []string{oid}                            // Create slice of OIDs
 
-	result, err, _ := u.sg.Do(oid, func() (interface{}, error) {
-		return u.snmpRepository.Get(oids) // Perform SNMP GET
+	result, err := u.doShared(ctx, oid, func(workCtx context.Context) (interface{}, error) {
+		return u.snmpRepository.Get(workCtx, oids) // Perform SNMP GET
 	})
 	if err != nil {
 		logger.Error("snmp_get_last_offline_failed", zap.Error(err), zap.String("oid", oid))
@@ -898,9 +963,9 @@ func (u *onuUsecase) getLastOffline(OnuLastOfflineOID, onuID string) (string, er
 	return "", apperrors.NewSNMPError("Get", fmt.Errorf("no variables in response")) // Return error
 }
 
-func (u *onuUsecase) getLastOfflineReason(OnuLastOfflineReasonOID, onuID string) (string, error) {
+func (u *onuUsecase) getLastOfflineReason(ctx context.Context, OnuLastOfflineReasonOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID1 + OnuLastOfflineReasonOID + "." + onuID // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)                    // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)               // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
@@ -908,9 +973,9 @@ func (u *onuUsecase) getLastOfflineReason(OnuLastOfflineReasonOID, onuID string)
 	return utils.ExtractLastOfflineReason(result.Variables[0].Value), nil // Extract and return reason
 }
 
-func (u *onuUsecase) getOnuGponOpticalDistance(OnuGponOpticalDistanceOID, onuID string) (string, error) {
+func (u *onuUsecase) getOnuGponOpticalDistance(ctx context.Context, OnuGponOpticalDistanceOID, onuID string) (string, error) {
 	oid := u.cfg.OltCfg.BaseOID1 + OnuGponOpticalDistanceOID + "." + onuID // Construct OID
-	result, err := u.getFromSNMPWithSingleflight(oid)                      // Fetch from SNMP
+	result, err := u.getFromSNMPWithSingleflight(ctx, oid)                 // Fetch from SNMP
 	if err != nil {
 		return "", err
 	}
@@ -979,9 +1044,9 @@ func (u *onuUsecase) getLastDownDuration(lastOffline, lastOnline string) (string
 	return utils.ConvertDurationToString(duration), nil // Convert to string and return
 }
 
-func (u *onuUsecase) getFromSNMPWithSingleflight(oid string) (*gosnmp.SnmpPacket, error) {
-	result, err, _ := u.sg.Do(oid, func() (interface{}, error) {
-		return u.snmpRepository.Get([]string{oid}) // Get OID from SNMP
+func (u *onuUsecase) getFromSNMPWithSingleflight(ctx context.Context, oid string) (*gosnmp.SnmpPacket, error) {
+	result, err := u.doShared(ctx, oid, func(workCtx context.Context) (interface{}, error) {
+		return u.snmpRepository.Get(workCtx, []string{oid}) // Get OID from SNMP
 	})
 	if err != nil {
 		logger.Error("snmp_get_failed", zap.Error(err), zap.String("oid", oid))

@@ -20,19 +20,25 @@ import (
 // ---------------------------------------------------------------------------
 
 type mockSnmpRepo struct {
-	pingErr error
-	closed  bool
+	pingErr  error
+	pingFunc func(ctx context.Context) error
+	closed   bool
 }
 
-func (m *mockSnmpRepo) Get([]string) (*gosnmp.SnmpPacket, error) { return nil, nil }
-func (m *mockSnmpRepo) Walk(string, func(gosnmp.SnmpPDU) error) error {
+func (m *mockSnmpRepo) Get(context.Context, []string) (*gosnmp.SnmpPacket, error) { return nil, nil }
+func (m *mockSnmpRepo) Walk(context.Context, string, func(gosnmp.SnmpPDU) error) error {
 	return nil
 }
-func (m *mockSnmpRepo) BulkWalk(string, func(gosnmp.SnmpPDU) error) error {
+func (m *mockSnmpRepo) BulkWalk(context.Context, string, func(gosnmp.SnmpPDU) error) error {
 	return nil
 }
-func (m *mockSnmpRepo) Ping() error { return m.pingErr }
-func (m *mockSnmpRepo) Close()      { m.closed = true }
+func (m *mockSnmpRepo) Ping(ctx context.Context) error {
+	if m.pingFunc != nil {
+		return m.pingFunc(ctx)
+	}
+	return m.pingErr
+}
+func (m *mockSnmpRepo) Close() { m.closed = true }
 
 // ---------------------------------------------------------------------------
 // Helper: build a pre-populated OLTRegistry for tests. Each entry gets a mock
@@ -401,6 +407,106 @@ func TestOLTRegistry_HealthCheck_EmptyRegistry(t *testing.T) {
 	reg := testRegistry("c320")
 	if err := reg.HealthCheck(context.Background()); err != nil {
 		t.Fatalf("empty registry should be healthy, got %v", err)
+	}
+}
+
+func TestOLTRegistry_HealthCheck_ReleasesReadLockBeforePing(t *testing.T) {
+	type ctxKey struct{}
+	wantVal := "probe-marker"
+
+	pingStarted := make(chan struct{})
+	releasePing := make(chan struct{})
+	var gotVal any
+
+	e := testOLTEntry("c320", "192.0.2.1", 1, map[int]int{1: 16})
+	e.Repo = &mockSnmpRepo{
+		pingFunc: func(ctx context.Context) error {
+			gotVal = ctx.Value(ctxKey{})
+			close(pingStarted)
+			<-releasePing
+			return nil
+		},
+	}
+	reg := testRegistry("c320", e)
+
+	hcErrCh := make(chan error, 1)
+	go func() {
+		ctx := context.WithValue(context.Background(), ctxKey{}, wantVal)
+		hcErrCh <- reg.HealthCheck(ctx)
+	}()
+
+	select {
+	case <-pingStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Ping to start")
+	}
+
+	// Reconcile acquires the write lock; this blocks if HealthCheck kept the read lock across Ping.
+	reconcileDone := make(chan struct{})
+	go func() {
+		reg.Reconcile([]config.OLTRuntimeConfig{
+			{ID: "c320", Host: "192.0.2.1", Port: 161, Community: "public", UserID: 7, BoardPons: map[int]int{1: 16}},
+		})
+		close(reconcileDone)
+	}()
+
+	select {
+	case <-reconcileDone:
+	case <-time.After(5 * time.Second):
+		close(releasePing)
+		t.Fatal("Reconcile blocked on write lock while HealthCheck was pinging")
+	}
+
+	close(releasePing)
+	select {
+	case err := <-hcErrCh:
+		if err != nil {
+			t.Fatalf("HealthCheck returned unexpected error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for HealthCheck to finish")
+	}
+
+	if gotVal != wantVal {
+		t.Fatalf("Ping received ctx value %v, want %q", gotVal, wantVal)
+	}
+}
+
+func TestOLTRegistry_HealthCheck_PassesContextToPing(t *testing.T) {
+	pingStarted := make(chan struct{})
+
+	e := testOLTEntry("c320", "192.0.2.1", 1, nil)
+	e.Repo = &mockSnmpRepo{
+		pingFunc: func(ctx context.Context) error {
+			close(pingStarted)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	reg := testRegistry("c320", e)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- reg.HealthCheck(ctx)
+	}()
+
+	select {
+	case <-pingStarted:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for Ping to start")
+	}
+
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("HealthCheck err = %v, want wrapped context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for HealthCheck to return after cancel")
 	}
 }
 

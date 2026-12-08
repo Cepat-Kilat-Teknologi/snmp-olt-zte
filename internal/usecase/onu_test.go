@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -14,17 +15,27 @@ import (
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/config"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
 	"github.com/gosnmp/gosnmp"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // mockSnmpRepository is a mock implementation of SnmpRepositoryInterface
 type mockSnmpRepository struct {
-	GetFunc      func(oids []string) (*gosnmp.SnmpPacket, error)
-	WalkFunc     func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error
-	BulkWalkFunc func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error
+	GetFunc         func(oids []string) (*gosnmp.SnmpPacket, error)
+	GetCtxFunc      func(ctx context.Context, oids []string) (*gosnmp.SnmpPacket, error)
+	WalkFunc        func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error
+	WalkCtxFunc     func(ctx context.Context, oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error
+	BulkWalkFunc    func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error
+	BulkWalkCtxFunc func(ctx context.Context, oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error
+	PingCtxFunc     func(ctx context.Context) error
 }
 
-func (m *mockSnmpRepository) Get(oids []string) (*gosnmp.SnmpPacket, error) {
+func (m *mockSnmpRepository) Get(ctx context.Context, oids []string) (*gosnmp.SnmpPacket, error) {
+	if m.GetCtxFunc != nil {
+		return m.GetCtxFunc(ctx, oids)
+	}
 	if m.GetFunc != nil {
 		return m.GetFunc(oids)
 	}
@@ -40,7 +51,10 @@ func (m *mockSnmpRepository) Get(oids []string) (*gosnmp.SnmpPacket, error) {
 	}, nil
 }
 
-func (m *mockSnmpRepository) Walk(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+func (m *mockSnmpRepository) Walk(ctx context.Context, oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+	if m.WalkCtxFunc != nil {
+		return m.WalkCtxFunc(ctx, oid, walkFunc)
+	}
 	if m.WalkFunc != nil {
 		return m.WalkFunc(oid, walkFunc)
 	}
@@ -52,7 +66,10 @@ func (m *mockSnmpRepository) Walk(oid string, walkFunc func(pdu gosnmp.SnmpPDU) 
 	})
 }
 
-func (m *mockSnmpRepository) BulkWalk(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+func (m *mockSnmpRepository) BulkWalk(ctx context.Context, oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+	if m.BulkWalkCtxFunc != nil {
+		return m.BulkWalkCtxFunc(ctx, oid, walkFunc)
+	}
 	if m.BulkWalkFunc != nil {
 		return m.BulkWalkFunc(oid, walkFunc)
 	}
@@ -72,7 +89,12 @@ func (m *mockSnmpRepository) Close() {}
 
 // Ping satisfies SnmpRepositoryInterface.Ping for the mock.
 // The mock is always considered reachable in unit tests.
-func (m *mockSnmpRepository) Ping() error { return nil }
+func (m *mockSnmpRepository) Ping(ctx context.Context) error {
+	if m.PingCtxFunc != nil {
+		return m.PingCtxFunc(ctx)
+	}
+	return nil
+}
 
 // mockRedisRepository is a mock implementation of OnuRedisRepositoryInterface
 type mockRedisRepository struct {
@@ -1001,7 +1023,7 @@ func TestGetFromSNMPWithSingleflight_EmptyVariables(t *testing.T) {
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
 
 	// Test with empty variables response
-	_, err := usecase.getFromSNMPWithSingleflight("1.3.6.1.2.1.1.1.0")
+	_, err := usecase.getFromSNMPWithSingleflight(context.Background(), "1.3.6.1.2.1.1.1.0")
 	if err == nil {
 		t.Error("Expected error for empty variables")
 	}
@@ -1025,7 +1047,7 @@ func TestGetFromSNMPWithSingleflight_SNMPError(t *testing.T) {
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
 
 	// Test with SNMP error
-	_, err := usecase.getFromSNMPWithSingleflight("1.3.6.1.2.1.1.1.0")
+	_, err := usecase.getFromSNMPWithSingleflight(context.Background(), "1.3.6.1.2.1.1.1.0")
 	if err == nil {
 		t.Error("Expected SNMP error")
 	}
@@ -1245,7 +1267,7 @@ func TestGetLastOffline_SNMPError(t *testing.T) {
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
 
-	_, err := usecase.getLastOffline(".1.2.3", "5")
+	_, err := usecase.getLastOffline(context.Background(), ".1.2.3", "5")
 	if err == nil {
 		t.Error("Expected SNMP error")
 	}
@@ -1270,7 +1292,7 @@ func TestGetLastOffline_NoVariables(t *testing.T) {
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
 
-	_, err := usecase.getLastOffline(".1.2.3", "5")
+	_, err := usecase.getLastOffline(context.Background(), ".1.2.3", "5")
 	if err == nil {
 		t.Error("Expected error for no variables")
 	}
@@ -1642,7 +1664,7 @@ func TestGetName_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getName(".1.2.3", "5")
+	result, err := usecase.getName(context.Background(), ".1.2.3", "5")
 
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
@@ -1671,7 +1693,7 @@ func TestGetONUType_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getONUType(".1.2.3", "5")
+	result, err := usecase.getONUType(context.Background(), ".1.2.3", "5")
 
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
@@ -1700,7 +1722,7 @@ func TestGetSerialNumber_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getSerialNumber(".1.2.3", "5")
+	result, err := usecase.getSerialNumber(context.Background(), ".1.2.3", "5")
 
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
@@ -1729,7 +1751,7 @@ func TestGetTxPower_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getTxPower(".1.2.3", "5")
+	result, err := usecase.getTxPower(context.Background(), ".1.2.3", "5")
 
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
@@ -1757,7 +1779,7 @@ func TestGetRxPower_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getRxPower(".1.2.3", "5")
+	result, err := usecase.getRxPower(context.Background(), ".1.2.3", "5")
 
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
@@ -1784,7 +1806,7 @@ func TestGetStatus_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getStatus(".1.2.3", "5")
+	result, err := usecase.getStatus(context.Background(), ".1.2.3", "5")
 
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
@@ -1811,7 +1833,7 @@ func TestGetIPAddress_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getIPAddress(".1.2.3", "5")
+	result, err := usecase.getIPAddress(context.Background(), ".1.2.3", "5")
 
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
@@ -1840,7 +1862,7 @@ func TestGetDescription_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getDescription(".1.2.3", "5")
+	result, err := usecase.getDescription(context.Background(), ".1.2.3", "5")
 
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
@@ -1872,7 +1894,7 @@ func TestGetLastOnline_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getLastOnline(".1.2.3", "5")
+	result, err := usecase.getLastOnline(context.Background(), ".1.2.3", "5")
 
 	// Error might occur due to byte conversion, but function path is covered
 	_ = result
@@ -1900,7 +1922,7 @@ func TestGetLastOffline_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getLastOffline(".1.2.3", "5")
+	result, err := usecase.getLastOffline(context.Background(), ".1.2.3", "5")
 
 	// Error might occur due to byte conversion, but function path is covered
 	_ = result
@@ -1926,7 +1948,7 @@ func TestGetLastOfflineReason_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getLastOfflineReason(".1.2.3", "5")
+	result, err := usecase.getLastOfflineReason(context.Background(), ".1.2.3", "5")
 
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
@@ -1953,7 +1975,7 @@ func TestGetOnuGponOpticalDistance_Success(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	result, err := usecase.getOnuGponOpticalDistance(".1.2.3", "5")
+	result, err := usecase.getOnuGponOpticalDistance(context.Background(), ".1.2.3", "5")
 
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
@@ -2001,7 +2023,7 @@ func TestGetName_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getName(".1.2.3", "5")
+	_, err := usecase.getName(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -2023,7 +2045,7 @@ func TestGetONUType_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getONUType(".1.2.3", "5")
+	_, err := usecase.getONUType(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -2045,7 +2067,7 @@ func TestGetSerialNumber_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getSerialNumber(".1.2.3", "5")
+	_, err := usecase.getSerialNumber(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -2067,7 +2089,7 @@ func TestGetTxPower_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getTxPower(".1.2.3", "5")
+	_, err := usecase.getTxPower(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -2089,7 +2111,7 @@ func TestGetRxPower_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getRxPower(".1.2.3", "5")
+	_, err := usecase.getRxPower(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -2111,7 +2133,7 @@ func TestGetStatus_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getStatus(".1.2.3", "5")
+	_, err := usecase.getStatus(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -2133,7 +2155,7 @@ func TestGetIPAddress_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getIPAddress(".1.2.3", "5")
+	_, err := usecase.getIPAddress(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -2155,7 +2177,7 @@ func TestGetDescription_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getDescription(".1.2.3", "5")
+	_, err := usecase.getDescription(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -2177,7 +2199,7 @@ func TestGetLastOnline_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getLastOnline(".1.2.3", "5")
+	_, err := usecase.getLastOnline(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -2199,7 +2221,7 @@ func TestGetLastOfflineReason_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getLastOfflineReason(".1.2.3", "5")
+	_, err := usecase.getLastOfflineReason(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -2221,7 +2243,7 @@ func TestGetOnuGponOpticalDistance_SNMPError(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := usecase.getOnuGponOpticalDistance(".1.2.3", "5")
+	_, err := usecase.getOnuGponOpticalDistance(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected SNMP error")
@@ -3021,7 +3043,7 @@ func TestGetLastOnline_InvalidType(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := uc.getLastOnline(".1.2.3", "5")
+	_, err := uc.getLastOnline(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected error for non-byte value type")
@@ -3047,7 +3069,7 @@ func TestGetLastOffline_InvalidType(t *testing.T) {
 	redisRepo := &mockRedisRepository{}
 
 	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg).(*onuUsecase)
-	_, err := uc.getLastOffline(".1.2.3", "5")
+	_, err := uc.getLastOffline(context.Background(), ".1.2.3", "5")
 
 	if err == nil {
 		t.Error("Expected error for non-byte value type")
@@ -4076,4 +4098,362 @@ func TestGetOnuIDAndSerialNumber_NoCacheDoesNotShareSingleflightWithCachedRead(t
 			t.Errorf("WithNoCache result = %+v, want FRESH-SN", freshRes.list)
 		}
 	})
+}
+
+func TestSingleflight_OneCallerCancelingDoesNotFailOtherCallers(t *testing.T) {
+	cfg := createTestConfig()
+	walkStarted := make(chan struct{})
+	releaseWalk := make(chan struct{})
+	var walkCalls atomic.Int32
+	var (
+		gotWorkCtxErr error
+		hasDeadline   bool
+		deadline      time.Time
+	)
+
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkCtxFunc: func(ctx context.Context, oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+			walkCalls.Add(1)
+			close(walkStarted)
+			<-releaseWalk
+			gotWorkCtxErr = ctx.Err()
+			deadline, hasDeadline = ctx.Deadline()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("SharedONU")})
+		},
+		GetCtxFunc: func(ctx context.Context, oids []string) (*gosnmp.SnmpPacket, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return &gosnmp.SnmpPacket{
+				Variables: []gosnmp.SnmpPDU{
+					{Name: oids[0], Type: gosnmp.OctetString, Value: []byte("F670")},
+					{Name: oids[0], Type: gosnmp.OctetString, Value: []byte("SN123")},
+					{Name: oids[0], Type: gosnmp.Integer, Value: 1000},
+					{Name: oids[0], Type: gosnmp.Integer, Value: 4},
+				},
+			}, nil
+		},
+	}
+
+	uc := NewOnuUsecase(snmpRepo, &mockRedisRepository{}, cfg)
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	beforeCall := time.Now()
+
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, err := uc.GetByBoardIDAndPonID(ctx1, 1, 1)
+		leaderErr <- err
+	}()
+
+	select {
+	case <-walkStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for singleflight walk to start")
+	}
+	afterStart := time.Now()
+
+	// DoChan registers synchronously, so this follower has joined the flight.
+	follower := uc.(*onuUsecase).sg.DoChan("onuinfo-b1-p1", func() (interface{}, error) {
+		return nil, errors.New("follower started its own flight")
+	})
+
+	// The leader must return while the shared walk is still blocked.
+	cancel1()
+	select {
+	case err := <-leaderErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("leader err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled leader kept waiting for the shared work")
+	}
+	close(releaseWalk)
+
+	shared := <-follower
+	if shared.Err != nil {
+		t.Fatalf("follower failed after leader canceled: %v", shared.Err)
+	}
+	list, ok := shared.Val.([]model.ONUInfoPerBoard)
+	if !ok || len(list) != 1 || list[0].Name != "SharedONU" {
+		t.Fatalf("follower result = %+v, want SharedONU", shared.Val)
+	}
+	if gotWorkCtxErr != nil {
+		t.Fatalf("shared work context was canceled when leader canceled: %v", gotWorkCtxErr)
+	}
+	if !hasDeadline {
+		t.Fatal("shared work context must be bounded by a timeout deadline")
+	}
+	if deadline.Before(beforeCall) || deadline.After(afterStart.Add(backgroundRefreshTimeout)) {
+		t.Errorf("shared work deadline %v outside (%v, %v]", deadline, beforeCall, afterStart.Add(backgroundRefreshTimeout))
+	}
+	if got := walkCalls.Load(); got != 1 {
+		t.Errorf("BulkWalk calls = %d, want 1", got)
+	}
+}
+
+func TestDoShared_AlreadyCanceledContextSkipsWork(t *testing.T) {
+	cfg := createTestConfig()
+	var snmpCalls atomic.Int32
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkCtxFunc: func(context.Context, string, func(gosnmp.SnmpPDU) error) error {
+			snmpCalls.Add(1)
+			return nil
+		},
+		GetCtxFunc: func(context.Context, []string) (*gosnmp.SnmpPacket, error) {
+			snmpCalls.Add(1)
+			return &gosnmp.SnmpPacket{}, nil
+		},
+	}
+	uc := NewOnuUsecase(snmpRepo, &mockRedisRepository{}, cfg)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := uc.GetByBoardIDAndPonID(ctx, 1, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("GetByBoardIDAndPonID err = %v, want context.Canceled", err)
+	}
+	if _, err := uc.GetByBoardIDPonIDAndOnuID(ctx, 1, 1, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("GetByBoardIDPonIDAndOnuID err = %v, want context.Canceled", err)
+	}
+	if _, err := uc.GetEmptyOnuID(ctx, 1, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("GetEmptyOnuID err = %v, want context.Canceled", err)
+	}
+	if _, err := uc.GetOnuIDAndSerialNumber(ctx, 1, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("GetOnuIDAndSerialNumber err = %v, want context.Canceled", err)
+	}
+	if err := uc.UpdateEmptyOnuID(ctx, 1, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("UpdateEmptyOnuID err = %v, want context.Canceled", err)
+	}
+	if _, err := uc.GetUplinkTopology(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("GetUplinkTopology err = %v, want context.Canceled", err)
+	}
+	if got := snmpCalls.Load(); got != 0 {
+		t.Errorf("SNMP calls with canceled context = %d, want 0", got)
+	}
+}
+
+func TestDoShared_PanicBecomesError(t *testing.T) {
+	u := &onuUsecase{}
+
+	_, err := u.doShared(context.Background(), "panic-key", func(context.Context) (interface{}, error) {
+		panic("boom")
+	})
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v, want panic reported as error", err)
+	}
+}
+
+func detailTestConfig() *config.Config {
+	cfg := &config.Config{
+		OltCfg: config.OltConfig{
+			BaseOID1: "1.3.6.1.4.1",
+			BaseOID2: "1.3.6.1.4.2",
+		},
+		CacheCfg: config.CacheConfig{
+			ONUInfoTTL:    1800,
+			ONUDetailTTL:  900,
+			EmptyOnuIDTTL: 300,
+		},
+		BoardPonMap: map[config.BoardPonKey]*config.BoardPonConfig{
+			{BoardID: 1, PonID: 1}: {
+				OnuIDNameOID:              ".20.1",
+				OnuTypeOID:                ".20.2",
+				OnuSerialNumberOID:        ".20.3",
+				OnuRxPowerOID:             ".20.4",
+				OnuTxPowerOID:             ".20.5",
+				OnuStatusOID:              ".20.6",
+				OnuIPAddressOID:           ".20.7",
+				OnuDescriptionOID:         ".20.8",
+				OnuLastOnlineOID:          ".20.9",
+				OnuLastOfflineOID:         ".20.10",
+				OnuLastOfflineReasonOID:   ".20.11",
+				OnuGponOpticalDistanceOID: ".20.12",
+			},
+		},
+	}
+	return cfg
+}
+
+func TestGetByBoardIDPonIDAndOnuID_AllOIDsFailReturnsError(t *testing.T) {
+	cfg := detailTestConfig()
+	rootErr := errors.New("snmp timeout")
+	var cacheSaves atomic.Int32
+
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkCtxFunc: func(_ context.Context, oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+			return walkFunc(gosnmp.SnmpPDU{Name: oid, Type: gosnmp.OctetString, Value: []byte("ONU-5")})
+		},
+		GetCtxFunc: func(_ context.Context, oids []string) (*gosnmp.SnmpPacket, error) {
+			return nil, rootErr
+		},
+	}
+	redisRepo := &mockRedisRepository{
+		SaveONUDetailFunc: func(context.Context, string, int, model.ONUCustomerInfo) error {
+			cacheSaves.Add(1)
+			return nil
+		},
+	}
+
+	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+	_, err := uc.GetByBoardIDPonIDAndOnuID(context.Background(), 1, 1, 5)
+	if err == nil {
+		t.Fatal("expected error when every detail OID Get fails, got nil")
+	}
+	if !errors.Is(err, rootErr) {
+		t.Errorf("err = %v, want wrapped %v", err, rootErr)
+	}
+	if cacheSaves.Load() != 0 {
+		t.Errorf("SaveONUDetail calls = %d, want 0", cacheSaves.Load())
+	}
+}
+
+func TestGetByBoardIDPonIDAndOnuID_PartialOIDsFailLogsOneWarningAndDoesNotCache(t *testing.T) {
+	cfg := detailTestConfig()
+	validDatetime := []byte{0x07, 0xE9, 0x01, 0x0A, 0x0C, 0x1E, 0x2D, 0x00}
+	olderDatetime := []byte{0x07, 0xE9, 0x01, 0x0A, 0x0C, 0x00, 0x00, 0x00}
+	var cacheSaves atomic.Int32
+
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkCtxFunc: func(_ context.Context, oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+			return walkFunc(gosnmp.SnmpPDU{Name: oid, Type: gosnmp.OctetString, Value: []byte("ONU-5")})
+		},
+		GetCtxFunc: func(_ context.Context, oids []string) (*gosnmp.SnmpPacket, error) {
+			oid := oids[0]
+			switch {
+			case strings.Contains(oid, ".20.4."): // rx_power
+				return nil, errors.New("rx power timeout")
+			case strings.Contains(oid, ".20.5."): // tx_power
+				return nil, errors.New("tx power timeout")
+			case strings.Contains(oid, ".20.7."): // ip_address
+				return nil, errors.New("ip address timeout")
+			case strings.Contains(oid, ".20.9."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.OctetString, Value: validDatetime}}}, nil
+			case strings.Contains(oid, ".20.10."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.OctetString, Value: olderDatetime}}}, nil
+			case strings.Contains(oid, ".20.6."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.Integer, Value: 3}}}, nil
+			case strings.Contains(oid, ".20.11."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.Integer, Value: 1}}}, nil
+			case strings.Contains(oid, ".20.12."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.Integer, Value: 1500}}}, nil
+			default:
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.OctetString, Value: []byte("F670L")}}}, nil
+			}
+		},
+	}
+	redisRepo := &mockRedisRepository{
+		SaveONUDetailFunc: func(context.Context, string, int, model.ONUCustomerInfo) error {
+			cacheSaves.Add(1)
+			return nil
+		},
+	}
+
+	core, logs := observer.New(zap.WarnLevel)
+	restore := logger.SetForTest(zap.New(core))
+	defer restore()
+
+	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+	result, err := uc.GetByBoardIDPonIDAndOnuID(context.Background(), 1, 1, 5)
+	if err != nil {
+		t.Fatalf("partial OID failure returned unexpected error: %v", err)
+	}
+	if result.OnuType != "F670L" || result.RXPower != "" || result.TXPower != "" || result.IPAddress != "" {
+		t.Fatalf("unexpected partial result: %+v", result)
+	}
+	if cacheSaves.Load() != 0 {
+		t.Errorf("SaveONUDetail calls = %d, want 0 (partial result must not be cached)", cacheSaves.Load())
+	}
+
+	// Verify response JSON shape is unchanged.
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	wantKeys := []string{
+		"board", "pon", "onu_id", "name", "description", "onu_type",
+		"serial_number", "rx_power", "tx_power", "status", "ip_address",
+		"last_online", "last_offline", "uptime", "last_down_time_duration",
+		"offline_reason", "gpon_optical_distance",
+	}
+	for _, k := range wantKeys {
+		if _, ok := obj[k]; !ok {
+			t.Errorf("missing JSON key %q in ONUCustomerInfo", k)
+		}
+	}
+	if len(obj) != len(wantKeys) {
+		t.Errorf("JSON key count = %d, want %d", len(obj), len(wantKeys))
+	}
+
+	warns := logs.FilterLevelExact(zap.WarnLevel).All()
+	if len(warns) != 1 {
+		t.Fatalf("warning log count = %d, want 1 (%+v)", len(warns), warns)
+	}
+	failed, ok := warns[0].ContextMap()["failed_fields"].([]any)
+	if !ok {
+		t.Fatalf("warning missing failed_fields slice: %+v", warns[0].ContextMap())
+	}
+	gotFields := make([]string, len(failed))
+	for i, v := range failed {
+		gotFields[i] = fmt.Sprint(v)
+	}
+	wantFields := []string{"rx_power", "tx_power", "ip_address"}
+	if !slices.Equal(gotFields, wantFields) {
+		t.Errorf("failed_fields = %v, want %v", gotFields, wantFields)
+	}
+}
+
+func TestGetByBoardIDPonIDAndOnuID_AllOIDsSucceedNoWarning(t *testing.T) {
+	cfg := detailTestConfig()
+	validDatetime := []byte{0x07, 0xE9, 0x01, 0x0A, 0x0C, 0x1E, 0x2D, 0x00}
+	olderDatetime := []byte{0x07, 0xE9, 0x01, 0x0A, 0x0C, 0x00, 0x00, 0x00}
+
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkCtxFunc: func(_ context.Context, oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+			return walkFunc(gosnmp.SnmpPDU{Name: oid, Type: gosnmp.OctetString, Value: []byte("ONU-5")})
+		},
+		GetCtxFunc: func(_ context.Context, oids []string) (*gosnmp.SnmpPacket, error) {
+			oid := oids[0]
+			switch {
+			case strings.Contains(oid, ".20.4."), strings.Contains(oid, ".20.5."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.Integer, Value: 1000}}}, nil
+			case strings.Contains(oid, ".20.6."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.Integer, Value: 3}}}, nil
+			case strings.Contains(oid, ".20.9."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.OctetString, Value: validDatetime}}}, nil
+			case strings.Contains(oid, ".20.10."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.OctetString, Value: olderDatetime}}}, nil
+			case strings.Contains(oid, ".20.11."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.Integer, Value: 1}}}, nil
+			case strings.Contains(oid, ".20.12."):
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.Integer, Value: 1500}}}, nil
+			default:
+				return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.OctetString, Value: []byte("ok")}}}, nil
+			}
+		},
+	}
+
+	core, logs := observer.New(zap.WarnLevel)
+	restore := logger.SetForTest(zap.New(core))
+	defer restore()
+
+	uc := NewOnuUsecase(snmpRepo, &mockRedisRepository{}, cfg)
+	result, err := uc.GetByBoardIDPonIDAndOnuID(context.Background(), 1, 1, 5)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.ID != 5 || result.OnuType != "ok" {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if warns := logs.FilterLevelExact(zap.WarnLevel).All(); len(warns) != 0 {
+		t.Errorf("expected 0 warnings when all OIDs succeed, got %d: %+v", len(warns), warns)
+	}
 }
