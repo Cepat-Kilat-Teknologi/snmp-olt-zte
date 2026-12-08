@@ -22,6 +22,14 @@ import (
 
 const trapStartTimeout = 5 * time.Second
 
+const (
+	// requestTimeout bounds handler work; cold-cache SNMP queries need most of it.
+	requestTimeout = 90 * time.Second
+	// serverWriteTimeout must exceed requestTimeout, otherwise the connection is
+	// closed before a slow handler can write its response.
+	serverWriteTimeout = requestTimeout + 5*time.Second
+)
+
 // waitTrapListener waits until the trap listener signals readiness, exits early,
 // the context is canceled, or the startup timeout elapses.
 func waitTrapListener(ctx context.Context, listening <-chan bool, startErr <-chan error, timeout time.Duration) error {
@@ -268,16 +276,20 @@ func (a *App) Start(ctx context.Context) error {
 	if addr == "" {
 		addr = "8081"
 	}
-	server := &http.Server{
-		Addr:         ":" + addr,
-		Handler:      a.router,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  60 * time.Second,
-	}
+	server := newHTTPServer(":"+addr, a.router)
 
 	logger.Info("application started", zap.String("addr", addr))
 
 	// Graceful shutdown.
 	return graceful.Shutdown(ctx, server)
+}
+
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:         addr,
+		Handler:      handler,
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: serverWriteTimeout,
+		IdleTimeout:  60 * time.Second,
+	}
 }

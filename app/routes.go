@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/netip"
-	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/buildinfo"
 	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/errors"
@@ -78,8 +77,8 @@ func loadRoutesMulti(olts []oltRoute, defaultOLT string, checker *health.Checker
 	)))
 
 	// Security middleware.
-	router.Use(middleware.RequestTimeout(90 * time.Second)) // allows cold-cache SNMP queries
-	router.Use(middleware.MaxBodySize(1 << 20))             // 1 MB body limit
+	router.Use(middleware.RequestTimeout(requestTimeout))
+	router.Use(middleware.MaxBodySize(1 << 20)) // 1 MB body limit
 
 	// Prometheus metrics middleware (records request counts, durations,
 	// in-flight gauge). Skips health and metrics endpoints to avoid label
@@ -216,7 +215,7 @@ func loadRoutesWithRegistry(reg *OLTRegistry, checker *health.Checker, users map
 	router.Use(middleware.APIVersionHeader(middleware.DefaultAPIVersionConfig(
 		buildinfo.APIVersion, buildinfo.Version, buildinfo.Commit,
 	)))
-	router.Use(middleware.RequestTimeout(90 * time.Second))
+	router.Use(middleware.RequestTimeout(requestTimeout))
 	router.Use(middleware.MaxBodySize(1 << 20))
 	router.Use(metrics.Middleware())
 	router.Use(middleware.Logger())

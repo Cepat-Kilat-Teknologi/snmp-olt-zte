@@ -34,7 +34,7 @@ var whEnv trap.WebhookSettings
 var webhookRefreshInterval = 45 * time.Second
 
 // webhookHandlerTimeout caps interactive webhook test/notify HTTP handlers so
-// they always respond well within the server WriteTimeout (30s).
+// they always respond well before serverWriteTimeout.
 var webhookHandlerTimeout = 10 * time.Second
 
 func setWhEnv(s trap.WebhookSettings) { whMu.Lock(); whEnv = s; whMu.Unlock() }
