@@ -20,9 +20,9 @@ REST API service for monitoring ZTE **C320 and C300** OLT devices via SNMP proto
 * [Go 1.26](https://go.dev/) - Programming language
 * [Chi](https://github.com/go-chi/chi/) - Lightweight HTTP router
 * [GoSNMP](https://github.com/gosnmp/gosnmp) - SNMP library with BulkWalk support
-* [Redis](https://github.com/redis/go-redis/v9) - Caching layer with background refresh (production: shared Redis cluster, DB 1)
+* [Redis](https://github.com/redis/go-redis/v9) - Caching layer with background refresh
 * [robfig/cron](https://github.com/robfig/cron) - Cron scheduling for power monitor
-* [Zap](https://github.com/uber-go/zap) - Structured JSON logger (standardized across all ISP adapters)
+* [Zap](https://github.com/uber-go/zap) - Structured JSON logger
 * [Prometheus client_golang](https://github.com/prometheus/client_golang) - Metrics collection
 * [Godotenv](https://github.com/joho/godotenv) - Environment variable loader
 * [Miniredis](https://github.com/alicebob/miniredis) - In-memory Redis for testing
@@ -40,7 +40,7 @@ REST API service for monitoring ZTE **C320 and C300** OLT devices via SNMP proto
   readiness probes
 - **Dynamic OLT registry** (`REGISTRY_URL` mode): OLTs are added, removed,
   and updated at runtime without a restart. A background poller fetches the
-  OLT list from device-registry every 30s and reconciles the diff, only
+  OLT list from the OLT registry every 30s and reconciles the diff, only
   changed OLTs reconnect, unchanged OLTs keep their live SNMP connections
 - **Per-tenant access control** (`API_USERS`): each API key sees only the OLTs
   it owns (cross-tenant → 404); `role:"admin"` sees all
@@ -140,12 +140,12 @@ or empty `OLTS_FILE` aborts startup rather than silently falling back to `SNMP_*
 
 ### Dynamic OLT registry (`REGISTRY_URL`)
 
-Point `REGISTRY_URL` at a [device-registry](https://github.com/Cepat-Kilat-Teknologi/device-registry)
-instance and the service fetches its OLT list over HTTP on startup, then polls
+Point `REGISTRY_URL` at an OLT registry
+service and the service fetches its OLT list over HTTP on startup, then polls
 for changes in the background:
 
 ```bash
-REGISTRY_URL=http://device-registry:3050
+REGISTRY_URL=http://olt-registry.example.com:3050
 REGISTRY_API_KEY=<key>
 REGISTRY_POLL_INTERVAL=30s   # Go duration; 0 disables polling
 ```
@@ -297,7 +297,7 @@ curl -sS 'localhost:8081/api/v1/board/2/pon/7/onu_id_sn?nocache=true' | jq
 By default this endpoint is served from the `board_<b>_pon_<p>_serial_list`
 Redis cache. Pass `?nocache=true` to skip the cache, read live from SNMP, and
 repopulate the cache with the fresh result. This exists for pre-write existence
-checks (e.g. write-olt-zte verifying an ONU right before a delete/replace), where
+checks (e.g. a provisioning client verifying an ONU right before a delete/replace), where
 a stale cached snapshot right after a provision would otherwise hide the OLT's
 real state. The flag is also accepted on the multi-OLT path
 `/api/v1/olt/{id}/board/{b}/pon/{p}/onu_id_sn`.
@@ -363,7 +363,7 @@ SNMP auto-detect of the OLT's **cards** (ENTITY-MIB `entPhysicalDescr` /
 `gei_` = 1G). Detection-only: no configuration writes. Field-agnostic across
 C320/C300: it works regardless of card layout or port numbering, so an
 operator UI can discover which `gei_`/`xgei_` ports exist before configuring
-trunks via write-olt-zte.
+trunks with a provisioning tool.
 
 ## Authentication
 

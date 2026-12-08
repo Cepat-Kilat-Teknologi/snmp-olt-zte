@@ -26,7 +26,7 @@ type APIVersionConfig struct {
 	CommitHeader string
 }
 
-// DefaultAPIVersionConfig returns a config with the ISP-adapter-standard header
+// DefaultAPIVersionConfig returns a config with the default header
 // names populated. Pass it to APIVersionHeader to get consistent version
 // exposure across all adapters.
 func DefaultAPIVersionConfig(apiVersion, appVersion, commit string) APIVersionConfig {

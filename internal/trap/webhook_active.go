@@ -4,7 +4,7 @@ import "sync/atomic"
 
 // The "active" webhook client is a single, atomically-swappable pointer that all
 // trap consumers (batcher, handler, power monitor) read at send time. A
-// background refresher swaps it when the device-registry webhook config changes,
+// background refresher swaps it when the OLT registry webhook config changes,
 // so notification settings apply live without a restart. nil = no/disabled
 // webhook (consumers skip sending).
 var (
@@ -33,7 +33,7 @@ func resolveWebhook(instance *WebhookClient) *WebhookClient {
 	return instance
 }
 
-// WebhookSettings is the resolved webhook configuration (from device-registry or
+// WebhookSettings is the resolved webhook configuration (from the OLT registry or
 // env) used to (re)build a client.
 type WebhookSettings struct {
 	URL     string

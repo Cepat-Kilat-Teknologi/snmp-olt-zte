@@ -12,12 +12,7 @@
 
 ## Result
 
-`go-snmp-olt-zte-c320 v3.0.0` is now the second compliant adapter (after
-`freeradius-api v1.2.0`) for the [ISP adapter standard](https://github.com/Cepat-Kilat-Teknologi/), see wiki:
-- `[[go-snmp-olt-zte-c320]]`: entity page
-- `[[isp-adapter-standard]]`: JSON contract
-- `[[isp-logging-standard]]`: zap schema
-- `[[isp-development-requirements]]`: full dev requirements
+`go-snmp-olt-zte-c320 v3.0.0` ships the common JSON response envelope and zap logging schema.
 
 ## Delivered (all priorities below shipped in v3.0.0)
 
@@ -77,8 +72,6 @@
 - [x] README.md updated (zerolog → zap in tech stack, v3.0.0 in image tag)
 - [x] test.http updated with new endpoints + error envelope examples + X-Request-ID tracing example
 - [x] k6-load-test.js updated for v3.0.0 (per-scenario thresholds, contract_check scenario, validateErrorEnvelope helper)
-- [x] Wiki entity page `go-snmp-olt-zte-c320` created
-- [x] Wiki `isp-adapter-standard` and `isp-logging-standard` compliance tables updated
 
 ### Priority 9 - Dependencies & Security Yes
 - [x] `go mod tidy` clean
@@ -117,7 +110,6 @@ All 12 thresholds passed.
 
 ## Lessons Learned
 
-See `[[go-snmp-olt-zte-c320]]` wiki page sectionLessons Learned for the full list.
 Highlights:
 - ldflags injection silently broken for entire 2.x series due to capitalisation typo
 - Naive context-key placement caused import cycle; fixed by extracting to leaf package

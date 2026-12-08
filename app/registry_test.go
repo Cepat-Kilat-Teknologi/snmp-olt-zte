@@ -616,7 +616,7 @@ func TestDynamicHandler(t *testing.T) {
 
 // ===================================================================
 // StartPoller — only the "disabled" and "context cancellation" paths
-// are testable without a real device-registry server.
+// are testable without a real OLT registry server.
 // ===================================================================
 
 func TestOLTRegistry_StartPoller_DisabledByZeroInterval(t *testing.T) {
@@ -811,7 +811,7 @@ func Test_testOLTEntry(t *testing.T) {
 // StartPoller — HTTP-level integration tests with httptest.Server
 // ===================================================================
 
-// registryResponse is the JSON envelope device-registry returns.
+// registryResponse is the JSON envelope the OLT registry returns.
 const registryValidResponse = `{"code":200,"status":"success","data":[
 	{"id":"poller-olt","user_id":1,"host":"10.99.0.1","port":161,"community":"public","boards":"1,2"}
 ]}`

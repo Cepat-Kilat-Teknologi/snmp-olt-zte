@@ -6,16 +6,13 @@ Read-oriented HTTP adapter for monitoring ZTE C320 and C300 OLT devices via SNMP
 (both V2.1.0 share an identical MIB tree / ifIndex encoding; the populated GPON
 slots are configured via `OLT_BOARDS`).
 Exposes ONU status, optical power, uptime, and serial numbers through a
-REST API backed by a Redis cache and an SNMP connection pool. The write
-counterpart (SSH provisioning) is
-[write-olt-zte](https://github.com/Cepat-Kilat-Teknologi/write-olt-zte), which
-also consumes this service for its pre-write ONU existence checks.
+REST API backed by a Redis cache and an SNMP connection pool. Provisioning clients
+can also use it for pre-write ONU existence checks.
 
 - **Module path:** `github.com/Cepat-Kilat-Teknologi/snmp-olt-zte`
 - **Go version:** 1.26
 - **Entrypoint:** `cmd/api/main.go` → `app.New().Start(ctx)`
-- **HTTP framework:** chi v5: shared with genieacs-relay v2.0.0. Fiber v2 is used by freeradius-api and write-olt-zte. See the Framework notes section below.
-- **Reference implementations:** freeradius-api v1.2.0 (`pkg/httputil`, `pkg/logger`, `pkg/middleware/audit.go`, `pkg/metrics`), adapted to chi conventions. genieacs-relay v2.0.0 uses the same chi + leaf-package-reqctx pattern from this repo as its template.
+- **HTTP framework:** chi v5: shared with genieacs-relay v2.0.0. See the Framework notes section below.
 
 ## Architecture
 
@@ -47,15 +44,9 @@ pkg/
 
 ## Framework notes
 
-**chi v5** (this repo + genieacs-relay); **Fiber v2** (freeradius-api, write-olt-zte).
-The adapter standard mandates JSON format + HTTP contract + logging schema, not the framework.
-Migration chi↔Fiber is a significant refactor with little upside, SNMP/SSH dominate all adapter workloads.
-
-Fiber→chi porting: `fiber.Ctx` → `http.ResponseWriter + *http.Request`,
-`c.Locals("request_id")` → `reqctx.RequestIDFromContext(r.Context())`,
-`c.IP()` → `middleware/audit.go` `clientIP` helper (X-Forwarded-For aware).
-Both chi adapters use the **leaf-package `reqctx` pattern** to avoid
-the utils ↔ middleware ↔ logger import cycle.
+**chi v5**. `internal/reqctx` is a **leaf package** that avoids the
+utils, middleware and logger import cycle. The client IP comes from
+`middleware/audit.go` `clientIP`.
 
 ## Module Boundaries & Import Rules
 
@@ -67,7 +58,7 @@ the utils ↔ middleware ↔ logger import cycle.
 
 ## Key Patterns
 
-### Response Format (aligned to `isp-adapter-standard`)
+### Response Format
 
 - **Success**: `{"code":200, "status":"success", "data":..., "meta":{...}}`
 - **Error**: `{"code":400, "status":"Bad Request", "error_code":"VALIDATION_ERROR", "data":..., "request_id":"..."}`
@@ -75,7 +66,7 @@ the utils ↔ middleware ↔ logger import cycle.
 
 `utils.HandleError(w, r, err)` is the single entry point. It inspects the error (via `errors.As` on `*apperrors.AppError`) and writes the appropriate status code, error code, and data payload, with `request_id` auto-extracted from the request context.
 
-### Logging (aligned to `isp-logging-standard`)
+### Logging
 
 - **Library**: `go.uber.org/zap` via `pkg/logger` (zerolog removed in v2.2.0)
 - **Base fields**: `service`, `version` (always attached)

@@ -58,10 +58,10 @@ func TestResolve(t *testing.T) {
 		},
 		{
 			name:        "SENTRY_ENVIRONMENT overrides fallback",
-			env:         map[string]string{"SENTRY_ENVIRONMENT": "prod-env"},
+			env:         map[string]string{"SENTRY_ENVIRONMENT": "prod-eu"},
 			fallbackEnv: "production",
 			version:     "v3.3.4",
-			wantEnv:     "prod-env",
+			wantEnv:     "prod-eu",
 			wantRelease: "snmp-olt-zte@v3.3.4",
 		},
 		{
@@ -75,12 +75,12 @@ func TestResolve(t *testing.T) {
 		{
 			name: "both overrides set",
 			env: map[string]string{
-				"SENTRY_ENVIRONMENT": "prod-env",
+				"SENTRY_ENVIRONMENT": "prod-eu",
 				"SENTRY_RELEASE":     "snmp-olt-zte@custom",
 			},
 			fallbackEnv: "production",
 			version:     "abc1234",
-			wantEnv:     "prod-env",
+			wantEnv:     "prod-eu",
 			wantRelease: "snmp-olt-zte@custom",
 		},
 		{

@@ -548,7 +548,7 @@ type noCacheCtxKey struct{}
 
 // WithNoCache returns a context that makes cached-read usecase paths skip Redis
 // and read live from SNMP (and refresh the cache). Set by the HTTP handler when
-// the request carries ?nocache=true — used by write-olt-zte's pre-write ONU
+// the request carries ?nocache=true — used by a client's pre-write ONU
 // existence/uniqueness checks so a delete/replace right after a provision sees
 // the OLT's real state instead of a stale serial-list cache.
 func WithNoCache(ctx context.Context) context.Context {
@@ -575,7 +575,7 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 
 		// Check Redis cache first — unless the caller forced a fresh read
 		// (WithNoCache). A forced read still walks SNMP and re-saves the cache
-		// below, so it doubles as a cache refresh. Used by write-olt-zte's
+		// below, so it doubles as a cache refresh. Used by a client's
 		// pre-write existence checks (?nocache=true), which must see the OLT's
 		// real state, not a possibly-stale snapshot.
 		redisKey := u.cacheKey(fmt.Sprintf("board_%d_pon_%d_serial_list", boardID, ponID))

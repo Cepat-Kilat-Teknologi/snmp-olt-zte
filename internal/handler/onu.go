@@ -217,7 +217,7 @@ func (o *OnuHandler) GetOnuIDAndSerialNumber(w http.ResponseWriter, r *http.Requ
 	)
 
 	// ?nocache=true forces a fresh SNMP read (bypassing the serial-list cache)
-	// and refreshes it — used by write-olt-zte's pre-write existence checks so a
+	// and refreshes it — used by a client's pre-write existence checks so a
 	// delete/replace right after a provision isn't rejected by a stale cache.
 	ctx := r.Context()
 	if r.URL.Query().Get("nocache") == "true" {
@@ -439,7 +439,7 @@ func (o *OnuHandler) GetUplinkTopology(w http.ResponseWriter, r *http.Request) {
 }
 
 // InvalidateOnuCache clears the cached board/PON list AND the per-ONU detail so
-// the next read re-queries SNMP. Used after a write-olt-zte delete/replace/restart
+// the next read re-queries SNMP. Used after a client delete/replace/restart
 // (which snmp-olt-zte's cache can't see) so the ONU Browser shows fresh state.
 // example: DELETE /api/v1/olt/{id}/board/{board}/pon/{pon}/onu/{onu}/cache/clear
 func (o *OnuHandler) InvalidateOnuCache(w http.ResponseWriter, r *http.Request) {

@@ -22,7 +22,7 @@ const (
 	ErrorTypeConfig       ErrorType = "CONFIG_ERROR"     // Error type for configuration issues
 	ErrorTypeInternal     ErrorType = "INTERNAL_ERROR"   // Error type for internal server errors
 	// ErrorTypeServiceUnavailable marks a dependency-unreachable condition (the OLT
-	// cannot be reached over SNMP). Per the ISP Adapter Standard this maps to HTTP
+	// cannot be reached over SNMP). This maps to HTTP
 	// 503, distinct from the service's OWN internal faults which map to HTTP 500.
 	ErrorTypeServiceUnavailable ErrorType = "SERVICE_UNAVAILABLE"
 )

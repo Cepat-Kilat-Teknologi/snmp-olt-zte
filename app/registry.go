@@ -18,7 +18,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// defaultPollInterval is the default device-registry poll interval. Override
+// defaultPollInterval is the default OLT registry poll interval. Override
 // with REGISTRY_POLL_INTERVAL (Go duration); "0" disables polling entirely.
 const defaultPollInterval = 30 * time.Second
 
@@ -76,7 +76,7 @@ type OLTRegistry struct {
 }
 
 // NewOLTRegistry creates an empty registry. Call Reconcile to populate it with
-// the initial OLT set, then StartPoller to keep it in sync with device-registry.
+// the initial OLT set, then StartPoller to keep it in sync with the OLT registry.
 func NewOLTRegistry(cfg *config.Config, redisRepo repository.OnuRedisRepositoryInterface, defaultOLT string) *OLTRegistry {
 	return &OLTRegistry{
 		entries:    make(map[string]*OLTEntry),
@@ -191,7 +191,7 @@ func (reg *OLTRegistry) Reconcile(newOLTs []config.OLTRuntimeConfig) {
 		}
 
 		// Connection params unchanged: apply metadata (user/org ID may have
-		// changed in device-registry) without reconnecting. The entry is
+		// changed in the OLT registry) without reconnecting. The entry is
 		// replaced by an updated copy rather than mutated, because request
 		// handlers read entries without holding reg.mu. The copy keeps the
 		// same SNMP stack and lifecycle.
@@ -308,7 +308,7 @@ func (reg *OLTRegistry) StartPreWarm(ctx context.Context) {
 }
 
 // StartPoller runs a background goroutine that fetches the OLT list from
-// device-registry at the given interval and reconciles the registry. It blocks
+// the OLT registry at the given interval and reconciles the registry. It blocks
 // until ctx is canceled. Poll failures are logged but never wipe the registry
 // — the current OLTs keep serving.
 func (reg *OLTRegistry) StartPoller(ctx context.Context, registryURL, apiKey string, interval time.Duration) {

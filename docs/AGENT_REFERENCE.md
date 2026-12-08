@@ -33,19 +33,13 @@ pkg/
 
 ## Framework notes
 
-**chi v5** (this repo + genieacs-relay); **Fiber v2** (freeradius-api, write-olt-zte).
-The adapter standard mandates JSON format + HTTP contract + logging schema, not the framework.
-Migration chi↔Fiber is a significant refactor with little upside, SNMP/SSH dominate all adapter workloads.
-
-Fiber→chi porting: `fiber.Ctx` → `http.ResponseWriter + *http.Request`,
-`c.Locals("request_id")` → `reqctx.RequestIDFromContext(r.Context())`,
-`c.IP()` → `middleware/audit.go` `clientIP` helper (forwarding headers only from `RATE_LIMIT_TRUSTED_PROXIES`).
-Both chi adapters use the **leaf-package `reqctx` pattern** to avoid
-the utils ↔ middleware ↔ logger import cycle.
+**chi v5**. `internal/reqctx` is a **leaf package** that avoids the
+utils, middleware and logger import cycle. The client IP comes from
+`middleware/audit.go` `clientIP`.
 
 ## Key Patterns
 
-### Response Format (aligned to `isp-adapter-standard`)
+### Response Format
 
 - **Success**: `{"code":200, "status":"success", "data":..., "meta":{...}}`
 - **Error**: `{"code":400, "status":"Bad Request", "error_code":"VALIDATION_ERROR", "data":..., "request_id":"..."}`
@@ -53,7 +47,7 @@ the utils ↔ middleware ↔ logger import cycle.
 
 `utils.HandleError(w, r, err)` is the single entry point. It inspects the error (via `errors.As` on `*apperrors.AppError`) and writes the appropriate status code, error code, and data payload, with `request_id` auto-extracted from the request context.
 
-### Logging (aligned to `isp-logging-standard`)
+### Logging
 
 - **Library**: `go.uber.org/zap` via `pkg/logger` (zerolog removed in v2.2.0)
 - **Base fields**: `service`, `version` (always attached)

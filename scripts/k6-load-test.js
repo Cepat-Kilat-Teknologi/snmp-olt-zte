@@ -204,7 +204,7 @@ export default function () {
 
   group('Get ONU Serial Numbers (nocache)', function () {
     // ?nocache=true bypasses + refreshes the serial-list cache — the
-    // write-olt-zte pre-write check path; always a live SNMP read.
+    // client pre-write check path; always a live SNMP read.
     const { prefix, board, pon, key } = pickTarget();
     const res = http.get(`${apiBase(prefix)}/board/${board}/pon/${pon}/onu_id_sn?nocache=true`, { headers: getHeaders(key), timeout: '60s' });
     check(res, {

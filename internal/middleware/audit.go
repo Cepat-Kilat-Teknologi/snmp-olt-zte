@@ -16,8 +16,7 @@ import (
 //
 // The audit entry is written via the named sub-logger "audit" so log
 // aggregators can route it to compliance storage separately from the
-// normal request log stream. Fields intentionally match the schema shared
-// across all ISP adapters (see architecture-isp-app/docs/LOGGING.md section 7).
+// normal request log stream.
 func AuditLog() func(next http.Handler) http.Handler {
 	auditLogger := logger.L().Named("audit")
 
