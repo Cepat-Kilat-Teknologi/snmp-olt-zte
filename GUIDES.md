@@ -116,10 +116,10 @@ OLT_PONS_PER_BOARD=16
 # -> 404); role "admin" sees all. Overrides the single API_KEY above.
 # API_USERS=[{"user_id":1,"api_key":"keyA"},{"user_id":2,"api_key":"keyB"},{"user_id":0,"api_key":"adminKey","role":"admin"}]
 
-# Client IP for the audit log (optional): comma-separated IPs or CIDRs whose
-# X-Forwarded-For / X-Real-IP are honored. Empty (default) = TCP peer address
-# only. From a trusted peer the XFF chain is walked right to left to the first
-# hop that is not a trusted proxy. A malformed entry fails startup.
+# Client IP for the audit log and IP-keyed rate limiter (optional): comma-separated
+# IPs or CIDRs whose X-Forwarded-For / X-Real-IP are honored. Empty (default) =
+# TCP peer address only. From a trusted peer the XFF chain is walked right to left
+# to the first hop that is not a trusted proxy. A malformed entry fails startup.
 # RATE_LIMIT_TRUSTED_PROXIES=10.42.0.0/16
 
 # Optional CIDR allowlist for POST /api/v1/test (comma-separated CIDRs).

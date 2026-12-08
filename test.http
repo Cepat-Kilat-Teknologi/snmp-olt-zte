@@ -243,7 +243,7 @@ X-API-Key: {{admin}}
 # - Response headers on every request: X-Request-ID, X-API-Version, X-App-Version, X-Build-Commit
 # - Health/readiness/metrics are unauthenticated AND exempt from the rate limiter
 #   (so k8s probes and Prometheus scrapes are never 429'd under API load).
-# - API rate limit: 100 req/s, burst 200 (global; infra endpoints exempt).
+# - API rate limit: 100 req/s, burst 200 per client (valid API key or client IP; infra endpoints exempt).
 # - board_id = physical GPON slot (C320: 1-2; C300: e.g. 3,5). pon_id validated
 #   per card (GTGO=8, GTGH=16). Valid slots/pons differ per OLT.
 # - Per-tenant: each OLT carries a user_id; a caller sees only its own OLTs

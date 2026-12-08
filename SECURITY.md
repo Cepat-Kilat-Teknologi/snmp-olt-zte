@@ -119,8 +119,11 @@ sudo ufw allow from <trusted_ip> to any port 6379  # Redis (if external)
 
 #### 1. Rate Limiting
 
-Built-in rate limiting protects against abuse:
-- **Default**: 100 requests/second, burst 200
+Built-in per-client rate limiting protects against abuse without letting one noisy caller starve others:
+- **Default**: 100 requests/second, burst 200 per client
+- **Client identity**: keyed by `X-API-Key` only when it matches a configured key (`API_USERS` or `API_KEY`), otherwise by client IP (unknown/rotating keys fall back to IP and cannot create new buckets)
+- **Memory safety**: idle buckets are evicted inline (5 minute TTL, bounded bucket cap)
+- **Exempt paths**: `/health`, `/healthz`, `/ready`, `/readyz`, and `/metrics`
 - Adjust in `app/routes.go` if needed
 
 #### 2. Request Timeout
@@ -278,7 +281,7 @@ For enterprise deployments, integrate with Vault for secret management.
 
 - **Issue**: High request rate could exhaust resources
 - **Mitigation**: Implemented
-  - Rate limiting: 100 req/s
+  - Rate limiting: 100 req/s, burst 200 per client
   - Request timeout: 90s
   - Body size limit: 1 MB
   - Connection pooling
@@ -364,8 +367,8 @@ Logs may contain:
 - Client IP addresses (audit log `ip` field)
 - Error messages
 
-The audit `ip` is the TCP peer address unless the peer is listed in
-`RATE_LIMIT_TRUSTED_PROXIES` (comma-separated IPs or CIDRs, default empty). Only then are
+Both IP-keyed rate limiting and the audit log `ip` use the TCP peer address unless the peer is
+listed in `RATE_LIMIT_TRUSTED_PROXIES` (comma-separated IPs or CIDRs, default empty). Only then are
 `X-Forwarded-For` (walked right to left to the first untrusted hop) and `X-Real-IP` read.
 Leave it empty unless a proxy you control fronts the service.
 

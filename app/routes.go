@@ -55,6 +55,18 @@ func loadRoutesMulti(olts []oltRoute, defaultOLT string, checker *health.Checker
 	// Request ID tracking (must be first so all downstream middleware sees it).
 	router.Use(middleware.RequestID)
 
+	// SecurityHeaders and RequestID precede the limiter so 429 responses carry
+	// both; excess traffic is dropped before tracing, auth or handler work.
+	router.Use(middleware.SecurityHeaders)
+
+	// Per-client rate limiting (100 rps, burst 200).
+	router.Use(middleware.NewRateLimiter(middleware.RateLimiterConfig{
+		TokensPerSecond: 100,
+		Burst:           200,
+		Users:           users,
+		LegacyKey:       legacyKey,
+	}).Middleware())
+
 	// OpenTelemetry trace spans for every HTTP request (noop when tracing is disabled).
 	router.Use(otelchi.Middleware("snmp-olt-zte"))
 
@@ -66,9 +78,7 @@ func loadRoutesMulti(olts []oltRoute, defaultOLT string, checker *health.Checker
 	)))
 
 	// Security middleware.
-	router.Use(middleware.SecurityHeaders)
 	router.Use(middleware.RequestTimeout(90 * time.Second)) // allows cold-cache SNMP queries
-	router.Use(middleware.RateLimiter(100, 200))            // 100 rps, burst 200
 	router.Use(middleware.MaxBodySize(1 << 20))             // 1 MB body limit
 
 	// Prometheus metrics middleware (records request counts, durations,
@@ -195,13 +205,18 @@ func loadRoutesWithRegistry(reg *OLTRegistry, checker *health.Checker, users map
 
 	// ── Global middleware (identical to loadRoutesMulti) ──
 	router.Use(middleware.RequestID)
+	router.Use(middleware.SecurityHeaders)
+	router.Use(middleware.NewRateLimiter(middleware.RateLimiterConfig{
+		TokensPerSecond: 100,
+		Burst:           200,
+		Users:           users,
+		LegacyKey:       legacyKey,
+	}).Middleware())
 	router.Use(otelchi.Middleware("snmp-olt-zte"))
 	router.Use(middleware.APIVersionHeader(middleware.DefaultAPIVersionConfig(
 		buildinfo.APIVersion, buildinfo.Version, buildinfo.Commit,
 	)))
-	router.Use(middleware.SecurityHeaders)
 	router.Use(middleware.RequestTimeout(90 * time.Second))
-	router.Use(middleware.RateLimiter(100, 200))
 	router.Use(middleware.MaxBodySize(1 << 20))
 	router.Use(metrics.Middleware())
 	router.Use(middleware.Logger())
