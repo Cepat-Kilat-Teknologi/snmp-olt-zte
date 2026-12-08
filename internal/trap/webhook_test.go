@@ -1,13 +1,19 @@
 package trap
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestNewWebhookClient(t *testing.T) {
@@ -180,5 +186,53 @@ func TestWebhookSend_Status201Accepted(t *testing.T) {
 
 	if count := atomic.LoadInt32(&requestCount); count != 1 {
 		t.Errorf("expected 1 request (201 is success), got %d", count)
+	}
+}
+
+func TestWebhookSend_DoesNotLogCredential(t *testing.T) {
+	const credential = "bot123:CREDENTIAL"
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer ok.Close()
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
+	defer failing.Close()
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+
+	for name, base := range map[string]string{"success": ok.URL, "non-2xx": failing.URL, "network error": closed.URL} {
+		t.Run(name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			defer logger.SetForTest(zap.New(core))()
+
+			NewWebhookClient(base+"/"+credential+"/sendMessage", 0, 5, nil).Send(model.TrapEvent{EventType: "LOS"})
+
+			if logs.Len() == 0 {
+				t.Fatal("expected log entries")
+			}
+			for _, entry := range logs.All() {
+				if fields := fmt.Sprint(entry.ContextMap()); strings.Contains(fields, credential) {
+					t.Errorf("%s logs the webhook credential: %s", entry.Message, fields)
+				}
+			}
+		})
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://api.telegram.org/bot1:abc/sendMessage": "https://api.telegram.org",
+		"https://user:pass@example.com:8443/hook?key=1": "https://example.com:8443",
+		"://bad":   "[redacted]",
+		"/no-host": "[redacted]",
+	} {
+		if got := redactURL(raw); got != want {
+			t.Errorf("redactURL(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestWithoutURL_KeepsOtherErrors(t *testing.T) {
+	err := errors.New("plain")
+	if got := withoutURL(err); got != err {
+		t.Errorf("withoutURL changed a non-URL error: %v", got)
 	}
 }

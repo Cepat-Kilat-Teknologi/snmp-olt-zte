@@ -2,9 +2,11 @@ package trap
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
@@ -64,9 +66,9 @@ func (w *WebhookClient) sendPayload(payload []byte) {
 
 		resp, err := w.client.Post(w.url, contentType, bytes.NewReader(payload))
 		if err != nil {
-			lastErr = err
+			lastErr = withoutURL(err)
 			logger.Error("webhook_request_failed",
-				zap.Error(err),
+				zap.Error(lastErr),
 				zap.Int("attempt", attempt))
 			continue
 		}
@@ -74,7 +76,7 @@ func (w *WebhookClient) sendPayload(payload []byte) {
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			logger.Info("webhook_sent_successfully",
-				zap.String("url", w.url),
+				zap.String("url", redactURL(w.url)),
 				zap.Int("status", resp.StatusCode),
 				zap.Int("payload_bytes", len(payload)))
 			return
@@ -88,6 +90,25 @@ func (w *WebhookClient) sendPayload(payload []byte) {
 
 	logger.Error("webhook_failed_after_all_retries",
 		zap.Error(lastErr),
-		zap.String("url", w.url),
+		zap.String("url", redactURL(w.url)),
 		zap.Int("retries", w.maxRetries))
+}
+
+// redactURL keeps only the scheme and host of a webhook URL. Telegram, Discord
+// and Slack put the credential in the path, so the full URL must not be logged.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "[redacted]"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// withoutURL strips the request URL that net/http embeds in its errors.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err)
+	}
+	return err
 }
