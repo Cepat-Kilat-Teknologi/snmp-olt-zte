@@ -62,7 +62,6 @@ config/config-prod.yaml
 bin/
 
 # User-specific directories
-/sumitroajiprabowo/
 /cepatkilatteknologi/
 
 # Database files

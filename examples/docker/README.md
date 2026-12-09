@@ -1,6 +1,6 @@
 # Docker Deployment Examples
 
-Docker deployment patterns for `cepatkilatteknologi/snmp-olt-zte:3.2.0`.
+Docker deployment patterns for `cepatkilatteknologi/snmp-olt-zte:3.5.0`.
 
 The application listens on **TCP 8081** (HTTP API) and **UDP 1620** (SNMP Trap).
 
@@ -14,25 +14,30 @@ docker compose up -d
 
 ---
 
-## 1. Standalone (no Redis)
+## 1. Standalone container
 
-Run the app container by itself. Caching is disabled without Redis.
+Run the app container by itself. Redis is required, so point `REDIS_HOST` at an
+existing instance. `API_KEY` is required because `APP_ENV` defaults to
+`production`.
 
 ```bash
 docker run -d \
   --name snmp-olt \
   -p 8081:8081 \
   -p 1620:1620/udp \
-  -e SNMP_HOST=192.168.1.100 \
-  -e SNMP_COMMUNITY=public \
+  -e SNMP_HOST=192.0.2.1 \
+  -e SNMP_COMMUNITY=your-snmp-community \
+  -e API_KEY=your-api-key \
+  -e REDIS_HOST=your-redis-host \
+  -e REDIS_PASSWORD=your-redis-password \
   -e TRAP_ENABLED=true \
   -e TZ=Asia/Jakarta \
-  cepatkilatteknologi/snmp-olt-zte:3.2.0
+  cepatkilatteknologi/snmp-olt-zte:3.5.0
 ```
 
 ## 2. With Redis (recommended)
 
-Use the provided `docker-compose.yaml` for a production-ready setup with Redis caching, health checks, and restart policies.
+Use the provided `docker-compose.yaml` for a setup with Redis caching, health checks, and restart policies. `SNMP_HOST`, `SNMP_COMMUNITY`, `API_KEY` and `REDIS_PASSWORD` must be set in `.env`; compose stops with an error when one is missing.
 
 ```bash
 cp .env.example .env
@@ -70,7 +75,7 @@ The app will serve HTTPS on port 8081.
 
 ## Health Check
 
-The app exposes a `/health` endpoint. The compose file includes a health check that polls this endpoint every 30 seconds.
+The compose file runs the `/healthcheck` binary shipped in the image every 30 seconds; it queries the local `/healthz` endpoint. `/readyz` additionally reports Redis and SNMP reachability.
 
 ## Stopping
 

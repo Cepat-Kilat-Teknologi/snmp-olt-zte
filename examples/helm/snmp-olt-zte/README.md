@@ -1,6 +1,6 @@
 # snmp-olt-zte Helm Chart
 
-Helm chart for deploying the SNMP OLT ZTE C320 monitoring application on Kubernetes.
+Helm chart for deploying the SNMP OLT ZTE C320/C300 monitoring application on Kubernetes.
 
 ## Prerequisites
 
@@ -17,7 +17,8 @@ helm repo update
 
 helm install olt-monitor snmp-olt/snmp-olt-zte \
   --set snmp.host=192.168.1.1 \
-  --set snmp.community=your-community
+  --set snmp.community=your-community \
+  --set auth.apiKey=your-api-key
 ```
 
 ### Option 2: Install from Source
@@ -34,7 +35,8 @@ helm dependency build
 # Install with required values
 helm install olt-monitor . \
   --set snmp.host=192.168.1.1 \
-  --set snmp.community=your-community
+  --set snmp.community=your-community \
+  --set auth.apiKey=your-api-key
 ```
 
 ## Configuration
@@ -45,6 +47,15 @@ helm install olt-monitor . \
 |-----------|-------------|
 | `snmp.host` | OLT IP address or hostname |
 | `snmp.community` | SNMP community string |
+| `auth.apiKey` or `auth.apiUsers` | API credentials. The service refuses to start in production without one of them |
+
+Redis is required. The chart deploys the Bitnami subchart by default; change
+`redis.auth.password` from the default `changeme`. To use an external Redis,
+see [External Redis](#external-redis).
+
+The image defaults to `cepatkilatteknologi/snmp-olt-zte` at the chart
+`appVersion`. Set `image.repository` to `ghcr.io/cepat-kilat-teknologi/snmp-olt-zte`
+to pull from GHCR instead.
 
 ### Common Overrides
 
@@ -153,8 +164,12 @@ redis:
   enabled: false
   host: "redis.example.com"
   port: "6379"
-  password: "external-password"
+  auth:
+    password: "external-password"
 ```
+
+`redis.auth.password` feeds both the subchart and the application, so it is
+the only password key.
 
 ## Upgrading
 

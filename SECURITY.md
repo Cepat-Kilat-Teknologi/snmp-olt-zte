@@ -6,8 +6,8 @@ We release security updates for the following versions:
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 3.2.x   | :white_check_mark: |
-| < 3.2   | :x:                |
+| 3.5.x   | Yes                |
+| < 3.5   | No                 |
 
 ## Reporting a Vulnerability
 
@@ -78,6 +78,8 @@ TLS_KEY_FILE=/path/to/privkey.pem
 
 #### 3. CORS Configuration
 
+The default allows any origin (`https://*`, `http://*`). Override it in production.
+
 **Restrict origins in production:**
 ```bash
 # Bad - allows all origins
@@ -123,7 +125,7 @@ Built-in per-client rate limiting protects against abuse without letting one noi
 - **Default**: 100 requests/second, burst 200 per client
 - **Client identity**: keyed by `X-API-Key` only when it matches a configured key (`API_USERS` or `API_KEY`), otherwise by client IP (unknown/rotating keys fall back to IP and cannot create new buckets)
 - **Memory safety**: idle buckets are evicted inline (5 minute TTL, bounded bucket cap)
-- **Exempt paths**: `/health`, `/healthz`, `/ready`, `/readyz`, and `/metrics`
+- **Exempt paths**: `/health`, `/healthz`, `/readyz`, and `/metrics`
 - Adjust in `app/routes.go` if needed
 
 #### 2. Request Timeout
@@ -139,9 +141,9 @@ Built-in per-client rate limiting protects against abuse without letting one noi
 #### 4. Input Validation
 
 All user inputs are validated:
-- Board ID: Must be 1 or 2
-- PON ID: Must be 1-16
-- ONU ID: Must be numeric
+- Board ID: must be a configured GPON slot
+- PON ID: must fall within the PON-port count of that slot's card (for example 8 or 16)
+- ONU ID: must be numeric
 
 #### 5. Security Headers
 
@@ -149,8 +151,10 @@ Automatically applied headers:
 - `X-Content-Type-Options: nosniff`
 - `X-Frame-Options: DENY`
 - `X-XSS-Protection: 1; mode=block`
-- `Strict-Transport-Security` (when TLS enabled)
-- `Content-Security-Policy`
+- `Referrer-Policy: strict-origin-when-cross-origin`
+- `Content-Security-Policy: default-src 'self'`
+
+The service does not send `Strict-Transport-Security`. Set it on the TLS-terminating proxy or ingress.
 
 ### Redis Security
 
@@ -356,7 +360,7 @@ We may request an extension if more time is needed for complex fixes.
 
 This service processes network device data:
 - **Data Types**: ONU identifiers, IP addresses, device status
-- **Storage**: Cached in Redis (temporary, 10-minute TTL)
+- **Storage**: Cached in Redis (temporary; TTLs come from `REDIS_ONU_INFO_TTL`, `REDIS_ONU_DETAIL_TTL` and `REDIS_EMPTY_ONU_ID_TTL`)
 - **Access**: Via authenticated SNMP and Redis
 - **Retention**: Cache data expires automatically
 
@@ -417,6 +421,6 @@ trivy image cepatkilatteknologi/snmp-olt-zte:latest
 
 ---
 
-**Last Updated**: 2025-12-15
+**Last Updated**: 2026-12-09
 
 For security concerns, contact: admin@ckt.co.id (or open a Security Advisory)

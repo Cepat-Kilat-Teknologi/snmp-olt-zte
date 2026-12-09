@@ -2,17 +2,14 @@
 [![ci](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/ci.yml/badge.svg)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/ci.yml)
 [![Go Report Card](https://goreportcard.com/badge/github.com/Cepat-Kilat-Teknologi/snmp-olt-zte)](https://goreportcard.com/report/github.com/Cepat-Kilat-Teknologi/snmp-olt-zte)
 [![codecov](https://codecov.io/gh/Cepat-Kilat-Teknologi/snmp-olt-zte/graph/badge.svg?token=NB3N7GMUX3)](https://codecov.io/gh/Cepat-Kilat-Teknologi/snmp-olt-zte)
-[![Helm Chart](https://img.shields.io/badge/helm-v3.2.0-blue)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/releases/tag/v3.2.0)
+[![Helm Chart](https://img.shields.io/badge/helm-v3.2.4-blue)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/releases/latest)
 
-> **Repository moved (v3.2.0).** This module was previously published as
-> `github.com/Cepat-Kilat-Teknologi/go-snmp-olt-zte-c320` (C320-only). It is now
-> the canonical multi-OLT, C320 **and** C300 SNMP adapter at
-> `github.com/Cepat-Kilat-Teknologi/snmp-olt-zte`: the old URL auto-redirects
-> on GitHub, but update Go imports to the new module path:
->
-> ```bash
-> go get github.com/Cepat-Kilat-Teknologi/snmp-olt-zte@v3.2.0
-> ```
+> **Repository moved (v3.2.0).** This project was previously published as
+> `github.com/Cepat-Kilat-Teknologi/go-snmp-olt-zte-c320` (C320 only). It is now
+> the multi-OLT adapter for C320 and C300 at
+> `github.com/Cepat-Kilat-Teknologi/snmp-olt-zte`. The old URL redirects on GitHub.
+> The service ships as a container image and Helm chart, not as an importable Go
+> library.
 
 REST API service for monitoring ZTE **C320 and C300** OLT devices via SNMP protocol, built with Go. Provides real-time ONU information including status, optical power levels, uptime, and serial numbers across all board/PON combinations. C300 and C320 V2.1.0 share the same MIB tree and ifIndex encoding, a single image serves both; only the populated GPON slots differ (configured via `OLT_BOARDS`).
 
@@ -28,7 +25,7 @@ REST API service for monitoring ZTE **C320 and C300** OLT devices via SNMP proto
 * [Miniredis](https://github.com/alicebob/miniredis) - In-memory Redis for testing
 * [Docker](https://www.docker.com/) - Containerization with distroless production image
 * [Task](https://github.com/go-task/task) - Task runner
-* [Air](https://github.com/cosmtrek/air) - Hot reload for development
+* [Air](https://github.com/air-verse/air) - Hot reload for development
 * [k6](https://k6.io/) - Load testing
 
 ### Key Features
@@ -78,7 +75,8 @@ REST API service for monitoring ZTE **C320 and C300** OLT devices via SNMP proto
 # 1. Clone and configure
 cp .env.example .env
 # Edit .env with your OLT IP, SNMP community, and Redis settings
-# Production: .env.production has the prod template — copy and fill real values
+# Set API_KEY (or API_USERS): production mode refuses to start without one.
+# For local use without a key, set APP_ENV=development.
 
 # 2. Start development (Redis in Docker + App with hot reload)
 task dev
@@ -225,17 +223,26 @@ docker run -d -p 8081:8081 --name snmp-olt-zte \
 -e REDIS_MIN_IDLE_CONNECTIONS=10 -e REDIS_POOL_SIZE=100 \
 -e REDIS_POOL_TIMEOUT=30 -e SNMP_HOST=x.x.x.x \
 -e SNMP_PORT=161 -e SNMP_COMMUNITY=xxxx \
-cepatkilatteknologi/snmp-olt-zte:3.2.0
+-e API_KEY=change-me \
+ghcr.io/cepat-kilat-teknologi/snmp-olt-zte:3.5.0
 ```
 
 ## API Endpoints
 
-### Health Check
+### Health, Readiness and Build Info
+No authentication needed.
+
+| Path | Purpose |
+|------|---------|
+| `/` | Plain-text banner |
+| `/health`, `/healthz` | Liveness: `{"status":"healthy"}` |
+| `/readyz` | Readiness: probes `redis`, `snmp_default` and, when several OLTs are configured, `snmp_olts`. Returns 503 if a dependency is down |
+| `/version` | Build metadata: version, commit, build time, uptime |
+| `/metrics` | Prometheus metrics |
+
 ```shell
-curl -sS localhost:8081/health | jq
-```
-```json
-{"status":"healthy"}
+curl -sS localhost:8081/healthz | jq
+curl -sS localhost:8081/readyz | jq
 ```
 
 ### Get All ONUs by Board and PON
@@ -377,18 +384,18 @@ trunks with a provisioning tool.
 
 ## Authentication
 
-When `API_KEY` environment variable is set, all `/api/v1` routes require the `X-API-Key` header:
+All `/api/v1` routes require the `X-API-Key` header. Production (`APP_ENV=production`, the default) refuses to start without `API_KEY` or `API_USERS`:
 ```shell
 curl -sS -H "X-API-Key: your-api-key" localhost:8081/api/v1/board/2/pon/7 | jq
 ```
 
-Without a valid API key, the server returns `401 Unauthorized`. If `API_KEY` is not set, authentication is disabled (backward compatible). Health check (`/health`) never requires authentication.
+Without a valid API key, the server returns `401 Unauthorized`. Authentication is disabled only when `APP_ENV=development` and no key is set. The probe endpoints (`/health`, `/healthz`, `/readyz`), `/version` and `/metrics` never require authentication.
 
 ## Rate Limiting and Client IP
 
 API endpoints are protected by a per-client token-bucket rate limiter (100 req/s, burst 200 per
-client) that runs after the request ID and security headers middleware. Health, readiness (`/health`, `/healthz`,
-`/ready`, `/readyz`), and `/metrics` are exempt.
+client) that runs after the request ID and security headers middleware. Health and readiness (`/health`, `/healthz`,
+`/readyz`) and `/metrics` are exempt.
 
 - **Client identity**: requests carrying a configured valid `X-API-Key` (`API_USERS` or legacy
   `API_KEY`) are keyed by that API key; all other requests are keyed by client IP. Unknown or
@@ -433,7 +440,7 @@ A malformed entry fails startup. In Kubernetes, set it to the cluster pod CIDR.
 {"code": 400, "status": "Bad Request", "error_code": "VALIDATION_ERROR", "data": {"message": "board_id is not a configured GPON slot", "details": {"received": "99"}}, "request_id": "d7dhp4pciod1cuth4i80"}
 ```
 
-Error codes: `VALIDATION_ERROR`, `NOT_FOUND`, `UNAUTHORIZED`, `FORBIDDEN`, `SNMP_ERROR`, `REDIS_ERROR`, `CONFIG_ERROR`, `INTERNAL_ERROR`.
+Error codes: `VALIDATION_ERROR`, `NOT_FOUND`, `UNAUTHORIZED`, `FORBIDDEN`, `SNMP_ERROR`, `REDIS_ERROR`, `CONFIG_ERROR`, `SERVICE_UNAVAILABLE`, `INTERNAL_ERROR`.
 
 | Pagination Parameter | Default | Max |
 |---------------------|---------|-----|
@@ -512,7 +519,8 @@ Ready-to-use deployment configurations in [`examples/`](examples/):
 helm repo add snmp-olt https://cepat-kilat-teknologi.github.io/snmp-olt-zte/
 helm repo update
 helm install olt-monitor snmp-olt/snmp-olt-zte \
-  --set snmp.host=192.168.1.1 \
+  --set auth.apiKey=change-me \
+  --set snmp.host=192.0.2.1 \
   --set snmp.community=your-community
 ```
 
@@ -560,7 +568,7 @@ Tested with k6 (100 VUs, 1m40s) against a real ZTE C320 OLT:
 - **ONU detail**: 15 min TTL (configurable via `REDIS_ONU_DETAIL_TTL`), fallback from cached list
 - **ONU serial numbers**: 30 min TTL, cached in Redis (`onu_id_sn`); bypass + refresh with `?nocache=true` for pre-write existence checks that need a live read
 - **Empty ONU IDs**: 5 min TTL (configurable via `REDIS_EMPTY_ONU_ID_TTL`)
-- **Cache pre-warming**: All 32 board/pon combos scanned at startup (`CACHE_PREWARM=true`)
+- **Cache pre-warming**: every board/PON combination of the configured boards (`BoardPonMap`) is scanned at startup (`CACHE_PREWARM=true`)
 - **SNMP concurrency limit**: Max 5 concurrent operations (`SNMP_MAX_CONCURRENT=5`)
 - **Connection pool**: 4 parallel SNMP connections
 
@@ -579,7 +587,7 @@ Run `task --list` or `task help` to see all available tasks.
 | `task prod-up` | Start production containers |
 | `task app-build` | Build the app binary |
 | `task build-image` | Build Docker image (local) |
-| `task push-image` | Build and push multi-arch image to Docker Hub |
+| `task push-image` | Build and push multi-arch image to the container registry |
 | `task clean` | Clean up containers, volumes, artifacts |
 | `task test-trap` | Test SNMP Trap listener with fake traps |
 | `task test-trap-webhook` | Start webhook receiver for manual testing |
