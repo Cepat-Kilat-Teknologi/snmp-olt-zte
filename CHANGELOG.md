@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test and notify endpoints, and the per-ONU cache clear endpoints. Version is 3.5.0.
 - `taskfile.yml`: `dl-deps` installs `air-verse/air`.
 
+### Security
+
+- Build with Go 1.26.12 (standard library security fixes).
+
 ## [3.5.0] - 2026-12-08
 
 ### Changed
