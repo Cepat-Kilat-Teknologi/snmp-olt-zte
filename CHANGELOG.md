@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer hang startup.** Accepted traps are processed by a bounded worker
   pool (overflow drops with `snmp_traps_dropped_total{reason="queue_full"}`),
   `Close()` stops workers cleanly without leaking goroutines, and startup waits
-  on listener readiness, start error, context cancel, or a short timeout—logging
+  on listener readiness, start error, context cancel, or a short timeout, logging
   an error and continuing to serve HTTP if the trap listener fails to start.
 - **RX power alerts replaced queued offline alarms.** The power monitor reads a
   cached ONU list, so it could queue a power alert for an ONU that had just
@@ -180,26 +180,69 @@ Includes the entries from 3.3.4 and 3.3.5.
   the XFF chain walked right to left to the first untrusted hop. The fallback
   drops the port from `RemoteAddr`. A malformed value fails startup.
 
-## [3.3.3] - 2026-09-24
+## [3.3.5] - 2026-10-19
 
-### Added
-- **Sentry error tracking** -- runtime error capture via Sentry SDK with environment and release tagging.
+### Fixed
+- The startup pre-warm no longer runs against SNMP pools that a registry rebuild
+  has already closed.
 
 ### Changed
-- **Smart CI**: doc-only changes (`.md`, `docs/`, `LICENSE`, `.gitignore`) no
-  longer trigger full build+push pipeline.
-- **Redis settings.** `REDIS_HOST`, `REDIS_DB` and `REDIS_PASSWORD` can point the
-  service at an external Redis.
+- Dependency updates: `gosnmp` 1.45.0, `docker/build-push-action` 7,
+  `softprops/action-gh-release` 3.
+- Ignore files exclude local tool artefacts.
 
-### Testing
-- **Go native fuzz tests** -- fuzz tests for SNMP telemetry parsing functions to catch panics and malformed input edge cases.
+## [3.3.4] - 2026-09-26
 
-### Infrastructure
-- **PrometheusRule alerts and ServiceMonitor** -- Kubernetes-native alerting rules and Prometheus scrape target for production monitoring.
-- **80% coverage gate in CI** -- pipeline fails if unit test coverage drops below the 80% threshold.
-- **Makefile and release workflow** -- standardized build/test/lint targets, GitHub Actions release automation, and lefthook pre-commit hooks.
+### Added
+- `SENTRY_ENVIRONMENT` and `SENTRY_RELEASE` override the Sentry environment and
+  release tags. CI sets the release to the build version.
 
-### Fixed - GetBulk hang from unset SNMP max-repetitions
+## [3.3.3] - 2026-09-24
+
+### Security
+- Bumped `google.golang.org/grpc` to v1.83.2 to patch a published CVE.
+
+### Changed
+- CI skips checks and the image push when a change touches no code.
+- Gitleaks runs with its default rules plus rules for PPPoE and SMTP passwords.
+- CI job names and the PR and issue templates are standardised.
+- Repository docs use plain wording.
+
+## [3.3.2] - 2026-09-22
+
+### Changed
+- CI workflows follow the runner policy for the repository's visibility.
+
+## [3.3.1] - 2026-09-21
+
+### Fixed
+- A closed SNMP pool channel no longer causes a panic.
+- Kubernetes manifests in the repository carry no environment-specific values.
+
+### Changed
+- The HTTP server sets read, write and idle timeouts.
+- Go 1.26.6; dependency updates for `zap`, `go-redis`, `gosnmp` and `x/sync`;
+  GitHub Actions version bumps.
+
+## [3.3.0] - 2026-09-20
+
+### Added
+- **Sentry error tracking** with environment and release tagging.
+- **PrometheusRule alerts and ServiceMonitor**, SLO burn-rate alerts and a Grafana
+  SLO dashboard.
+- PodDisruptionBudget, NetworkPolicy and SLO recording rules for Kubernetes.
+- Go native fuzz tests for the SNMP telemetry parsing functions.
+- An 80% coverage gate in CI.
+- Makefile targets, a release workflow and lefthook pre-commit hooks.
+- Gitleaks scanning in CI, `.editorconfig`, and PR and issue templates.
+
+### Changed
+- Doc-only changes no longer trigger the build and image push.
+- `REDIS_HOST`, `REDIS_DB` and `REDIS_PASSWORD` can point the service at an
+  external Redis.
+- Hardened `.dockerignore`.
+
+### Fixed
 - **SNMP connections now always set a non-zero GETBULK max-repetitions.**
   `createConnection` (and the seed builder in `pkg/snmp`) configured `Timeout`,
   `Retries`, and `MaxOids` but never `MaxRepetitions`, leaving it at the gosnmp
@@ -224,7 +267,9 @@ First release as the **relocated standalone module**: repository renamed
 auto-redirect; update Go imports). Consolidates the multi-OLT / C300 work
 developed inside the `olt-provisioning` monorepo since v3.1.0.
 
-### Fixed - readiness probe storm with a down OLT
+### Fixed
+
+**readiness probe storm with a down OLT**
 - **`/readyz` no longer stalls when an OLT is unreachable.** Two compounding
   bugs made a single down OLT pin every readyz call for the full SNMP
   retry window (~12s measured with two unreachable OLTs):
@@ -239,7 +284,7 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
   Net effect: worst case one bounded ~2s probe per failure-TTL window instead
   of 12s+ on every call (verified: 12.2s → 4s first call, then sub-ms cached).
 
-### Docs / spec / tooling (relocation release)
+### Changed
 - **OpenAPI**: added the missing `/api/v1/uplinks` + `/api/v1/olt/{olt_id}/uplinks`
   path items with `UplinkTopology` / `UplinkCard` / `UplinkPort` schemas and an
   `Uplink` tag; spec title now covers C320/C300 under the new service name.
@@ -254,10 +299,14 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
 - **Tests**: `config/coverage_extra_test.go` split by subject into
   `config_test.go` / `oid_generator_test.go` / `registry_test.go`.
 
-### Added - OLT uplink auto-detect
+### Added
+
+**OLT uplink auto-detect**
 - **`GET /api/v1/olt/{id}/uplinks`** (and the bare `/api/v1/uplinks`): SNMP auto-detect of OLT **cards** (ENTITY-MIB `entPhysicalDescr` / `entPhysicalClass` → role: `gpon` / `control` / `uplink` / `power`) and **uplink ethernet ports** (IF-MIB `ifName` / admin / oper / speed → `xgei` = 10G, `gei` = 1G with slot/port). Field-agnostic across ZTE C320 / C300 regardless of card layout or port numbering.
 
-### Added - Forced-fresh serial-list reads (`?nocache=true`)
+### Added
+
+**Forced-fresh serial-list reads (`?nocache=true`)**
 - **`?nocache=true` query parameter** on `GET /api/v1/board/{board}/pon/{pon}/onu_id_sn` and its multi-OLT variant `GET /api/v1/olt/{olt_id}/board/{board}/pon/{pon}/onu_id_sn`. When set, the handler forces a fresh SNMP read that bypasses the `board_<b>_pon_<p>_serial_list` Redis cache and then refreshes that cache with the result. Consumed by a provisioning client's pre-write ONU existence/uniqueness checks so a delete/replace issued right after a provision sees the OLT's real state instead of a stale serial-list snapshot. Implemented via a context flag (`usecase.WithNoCache` / `noCacheFromContext`) set from the query param in `GetOnuIDAndSerialNumber`; any value other than `true` keeps the cached behaviour, so the change is backward compatible.
 - **OpenAPI**: documented the optional `nocache` boolean query parameter (default `false`) on both `onu_id_sn` operations.
 
@@ -267,14 +316,18 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
 - **Healthy ONUs no longer log `parse_last_offline_failed` errors**: `getLastDownDuration` now treats an empty last-offline / last-online timestamp (an ONU that has never gone offline) as a normal empty result and returns an empty duration without logging, instead of attempting to parse the empty string and logging a parse error.
 - **Cache writes survive a canceled/timed-out caller**: the ONU-info and serial-list Redis cache writes (`SaveONUInfoList`, `SaveONUSerialList`) now run on a context detached from the request (`context.WithoutCancel` + a short 5s timeout). Previously, when the original caller canceled or timed out (e.g. a client existence check that gave up, or a singleflight leader that abandoned), the cache write aborted with a spurious `context canceled` error and left the cache unpopulated, so the next read re-walked SNMP.
 
-### Added - Per-tenant access control (multi-user)
+### Added
+
+**Per-tenant access control (multi-user)**
 - **`API_USERS` registry** (JSON array of `{user_id, api_key, role}`): maps each `X-API-Key` to a user and role. Combined with a `user_id` on each OLT in `OLTS`, a caller only sees the OLTs they own, requesting another tenant's OLT returns **404** (not 403, to prevent enumeration of other tenants' OLT ids). `role:"admin"` sees all OLTs (NOC/monitoring); an OLT with `user_id` 0/unset is admin-only.
 - **`user_id` field on OLTS entries** marks each OLT's owner.
 - Enforced by `middleware.Authenticator` (resolves the key to a `reqctx.Principal`, 401 on unknown/missing) + `middleware.RequireOLTOwner` (per-OLT 404), wired in `app/routes.go`. The default OLT's bare `/board` paths are scoped to its owner too.
 - Backward compatible: when `API_USERS` is unset, the legacy single `API_KEY` applies unchanged. JSON inline only for now (a file/Secret variant may follow, like `OLTS_FILE`).
 - Verified end-to-end against live C320 + C300: user 1 sees only the C320, user 2 only the C300, admin both, bad/missing keys 401.
 
-### Added - Multi-OLT in a single instance
+### Added
+
+**Multi-OLT in a single instance**
 - **OLT registry via `OLTS`** (JSON array): one instance now manages MANY OLTs, any mix of C320 and C300, each with its own SNMP pool, slot topology, and Redis cache namespace. Backward compatible: with `OLTS` unset, the legacy `SNMP_*` / `OLT_BOARDS` single-OLT behavior is unchanged.
 - **OLT dimension in the API**: `GET /api/v1/olt/{olt_id}/board/{slot}/pon/{pon}/...`. The `DEFAULT_OLT` is also served on the bare `/api/v1/board/...` paths for back-compat.
 - **Per-slot PON counts** (`OLT_BOARDS=3:16,5:8`): a C300's 14 service slots can mix GTGO (8 PON) and GTGH (16 PON) cards; OID generation, validation, and cache are all per-slot. `board_id`/`pon_id` are validated against the specific card (e.g. `/board/5/pon/9` is rejected on an 8-port GTGO).
@@ -287,7 +340,9 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
 - **k6**: both load-test scripts are now multi-OLT aware, pass the same `OLTS` JSON and the test targets `/api/v1/olt/{id}/...` with each OLT's valid board/pon ranges, asserts the per-OLT `snmp_<id>` readiness probes, and checks that an unknown OLT id returns 404.
 - **Tests**: `OLTS_FILE` resolution covered at unit level (`resolveOLTSJSON`) and end-to-end through `LoadConfig` (file load, inline-wins-over-file precedence, fail-fast on missing file).
 
-### Added - Multi-model support (ZTE C320 + C300)
+### Added
+
+**Multi-model support (ZTE C320 + C300)**
 - **Configurable GPON slot topology** via `OLT_BOARDS` (comma-separated physical slots, default `1,2`) and `OLT_PONS_PER_BOARD` (default `16`). A single image now serves both C320 and C300, only `OLT_BOARDS` differs (C320 `1,2`; a C300 chassis e.g. `3,5`).
 - **Slot-parametric OID encoding** in `config/oid_generator.go`: replaced the hardcoded board-1/board-2 constants with formulas (`onuIDSuffix = 0x11010000 + slot*0x100 + pon`, `onuTypeSuffix = 0x10000000 + slot*0x10000 + pon*0x100`) that reproduce the original C320 values exactly and extend to any slot. C300 V2.1.0 was verified to share the identical MIB tree and ifIndex encoding (live-tested against real hardware).
 - **C300 OID generation tests** plus `parseBoards`/`BoardSet`/`OLT_BOARDS` coverage.
@@ -309,7 +364,9 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
 
 ## [3.1.0] - 2026-04-21
 
-### Added - SNMP Trap Webhook Notification System
+### Added
+
+**SNMP Trap Webhook Notification System**
 - **Multi-platform webhook formatter** with auto-detection: Discord (rich embeds), Slack (blocks), Telegram (HTML), Generic (raw JSON)
 - **4-tier severity system** with per-severity batch intervals and color-coded notifications:
   - CRITICAL (LOS, Offline, AuthFailed, PowerOff, LOSi, LOFi), 5 min interval, red
@@ -334,7 +391,9 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
 - **OID prefix matching** uses `.` suffix to prevent collisions (e.g. `.1.1` vs `.1.18`)
 - **`alertEventTypes`** expanded: Logging and Synchronization now trigger HIGH alerts (was skipped)
 
-### Added - Environment Variables
+### Added
+
+**Environment Variables**
 - `TRAP_WEBHOOK_TYPE`: override auto-detected platform (discord/slack/telegram/generic)
 - `TRAP_WEBHOOK_CHAT_ID`: Telegram chat/group ID
 - `TRAP_CRITICAL_INTERVAL`: CRITICAL batch flush interval (default 300s)
@@ -358,7 +417,7 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
 - Resolve all 18 golangci-lint issues: exhaustive switch warnings (SeverityUnknown), `WriteString(Sprintf)` → `Fprintf`, American English spelling
 - Remove unnecessary type conversions and whitespace
 
-### Improved
+### Changed
 - Test coverage raised: repository 96.5%→100%, usecase 98.1%→100%
 - Added `jsonMarshal` mock pattern for `SaveONUDetail`/`SaveONUSerialList` marshal error paths
 - Added tests for `InvalidateONUCache`, `DeleteCache` edge cases, concurrent repository init
@@ -367,7 +426,9 @@ developed inside the `olt-provisioning` monorepo since v3.1.0.
 
 **Breaking changes**: this release updates the JSON response format to use a common envelope. Clients parsing `error.type` or `status:"OK"` must be updated. See migration notes at the bottom of this entry.
 
-### Added - Agent Integration Readiness
+### Added
+
+**Integration readiness**
 - **Response format**: `error_code` field at top level (was nested `error.type`), success `status` changed from `"OK"` to `"success"` to match a common response envelope
 - **request_id** field in error response body (was header-only)
 - **Zap logger** via new `pkg/logger` package with `service`/`version`/`module` base fields and `WithRequestID(ctx)` helper
@@ -514,14 +575,14 @@ No endpoint URLs changed. Only the JSON envelope of responses changed. Health en
 - **Redis port** removed from production expose (internal network only)
 - **All dependencies updated** to latest: 0 vulnerabilities (govulncheck clean)
 
-### Performance
+### Changed
 - **441x throughput** improvement (10.4 → 4,624 req/s under 100 VU load)
 - **14,563x faster p(95)** latency (30s → 2.06ms)
 - **0.07% error rate** under load (down from 18.49%)
 - **Cache pre-warm** eliminates cold-start latency
 - **80%+ cache hit rate** with background refresh
 
-## [1.0.0] - 2024-xx-xx
+## [1.0.0] - 2023-10-25
 
 ### Added
 - Initial release
@@ -533,13 +594,21 @@ No endpoint URLs changed. Only the JSON envelope of responses changed. Health en
 - ONU serial number listing
 - Redis caching
 - Chi HTTP router
-- Zerolog structured logging
+- Structured logging
 - Docker support
 - Air hot reload for development
 
 [Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.0...HEAD
 [3.5.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.3.3...v3.4.0
+[3.3.5]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.3.4...v3.3.5
+[3.3.4]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.3.3...v3.3.4
+[3.3.3]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.3.2...v3.3.3
+[3.3.2]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.3.1...v3.3.2
+[3.3.1]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.3.0...v3.3.1
+[3.3.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.2.0...v3.3.0
+[3.2.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.1.0...v3.2.0
+[3.1.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v2.1.1...v3.0.0
 [2.1.1]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v1.0.0...v2.1.0
