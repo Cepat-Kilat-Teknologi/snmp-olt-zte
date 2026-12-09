@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The registry poller no longer starts when `OLTS` or `OLTS_FILE` is set. A static
+  OLT list takes precedence over `REGISTRY_URL`, and polling used to overwrite it.
+- Removed the `/ready` entry from the security-header, logger and metrics exempt
+  lists. The route does not exist; the probe is `/readyz`.
+- `k6-load-test.js` checks the `snmp_olts` readiness probe instead of a per-OLT name.
+- `api/openapi.yaml`: added `SERVICE_UNAVAILABLE` to the error codes, the webhook
+  test and notify endpoints, and the per-ONU cache clear endpoints. Version is 3.5.0.
+- `taskfile.yml`: `dl-deps` installs `air-verse/air`.
+
 ## [3.5.0] - 2026-12-08
 
 ### Changed

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/config"
@@ -113,9 +114,10 @@ func (a *App) Start(ctx context.Context) error {
 		return fmt.Errorf("no OLT could be initialized")
 	}
 
-	// Start the OLT registry poller when REGISTRY_URL is set. Static
-	// deployments (OLTS / OLTS_FILE) skip this — the registry stays as-is.
-	if registryURL := os.Getenv("REGISTRY_URL"); registryURL != "" {
+	// Start the OLT registry poller when REGISTRY_URL is set and the OLT list
+	// did not come from OLTS / OLTS_FILE. A static list wins over the registry,
+	// so polling would overwrite it.
+	if registryURL := os.Getenv("REGISTRY_URL"); registryURL != "" && !staticOLTsConfigured() {
 		apiKey := os.Getenv("REGISTRY_API_KEY")
 		pollInterval := defaultPollInterval
 		if v := os.Getenv("REGISTRY_POLL_INTERVAL"); v != "" {
@@ -292,4 +294,10 @@ func newHTTPServer(addr string, handler http.Handler) *http.Server {
 		WriteTimeout: serverWriteTimeout,
 		IdleTimeout:  60 * time.Second,
 	}
+}
+
+// staticOLTsConfigured reports whether the OLT list comes from OLTS or
+// OLTS_FILE, which take precedence over REGISTRY_URL.
+func staticOLTsConfigured() bool {
+	return strings.TrimSpace(os.Getenv("OLTS")) != "" || strings.TrimSpace(os.Getenv("OLTS_FILE")) != ""
 }

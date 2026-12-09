@@ -139,7 +139,6 @@ func NormalizePath(path string) string {
 var skipMetricPaths = map[string]struct{}{
 	"/health":  {},
 	"/healthz": {},
-	"/ready":   {},
 	"/readyz":  {},
 	"/metrics": {},
 	"/":        {},

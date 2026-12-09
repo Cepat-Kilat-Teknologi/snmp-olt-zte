@@ -53,7 +53,6 @@ func RequestTimeout(timeout time.Duration) func(http.Handler) http.Handler {
 var rateLimitExemptPaths = map[string]struct{}{
 	"/health":  {},
 	"/healthz": {},
-	"/ready":   {},
 	"/readyz":  {},
 	"/metrics": {},
 }

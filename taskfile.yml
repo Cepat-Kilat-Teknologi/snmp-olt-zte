@@ -32,7 +32,7 @@ tasks:
     desc: Install tools required to run/build this app
     cmds:
       - task: go-install
-        vars: { REPO: github.com/cosmtrek/air@latest }
+        vars: { REPO: github.com/air-verse/air@latest }
       - task: tidy
 
   init:
