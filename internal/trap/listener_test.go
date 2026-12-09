@@ -654,10 +654,10 @@ func TestHandleTrap_FullTrapWithSnmpTrapOID(t *testing.T) {
 		Variables: []gosnmp.SnmpPDU{
 			{Name: ".1.3.6.1.2.1.1.3.0", Type: gosnmp.TimeTicks, Value: 12345},
 			{Name: OIDSnmpTrapOID, Type: gosnmp.ObjectIdentifier, Value: OIDTrapOnuOffline},
-			{Name: OIDOnuName + ".285278465.29", Type: gosnmp.OctetString, Value: []byte("Taryono")},
+			{Name: OIDOnuName + ".285278465.29", Type: gosnmp.OctetString, Value: []byte("Pelanggan I")},
 			{Name: OIDOnuType + ".285278465.29", Type: gosnmp.OctetString, Value: []byte("ZTE_F660")},
-			{Name: OIDOnuDescription + ".285278465.29", Type: gosnmp.OctetString, Value: []byte("Jl. Gatot Subroto")},
-			{Name: OIDOnuSerial + ".285278465.29", Type: gosnmp.OctetString, Value: []byte("1,CDTCAF857ECE")},
+			{Name: OIDOnuDescription + ".285278465.29", Type: gosnmp.OctetString, Value: []byte("Jl. Contoh No. 3")},
+			{Name: OIDOnuSerial + ".285278465.29", Type: gosnmp.OctetString, Value: []byte("1,CDTC00000007")},
 		},
 	}
 
@@ -670,17 +670,17 @@ func TestHandleTrap_FullTrapWithSnmpTrapOID(t *testing.T) {
 	if received.Board != 1 || received.PON != 1 || received.OnuID != 29 {
 		t.Errorf("Board/PON/ONU = %d/%d/%d, want 1/1/29", received.Board, received.PON, received.OnuID)
 	}
-	if received.Name != "Taryono" {
-		t.Errorf("Name = %q, want Taryono", received.Name)
+	if received.Name != "Pelanggan I" {
+		t.Errorf("Name = %q, want Pelanggan I", received.Name)
 	}
 	if received.OnuType != "ZTE_F660" {
 		t.Errorf("OnuType = %q, want ZTE_F660", received.OnuType)
 	}
-	if received.Description != "Jl. Gatot Subroto" {
-		t.Errorf("Description = %q, want Jl. Gatot Subroto", received.Description)
+	if received.Description != "Jl. Contoh No. 3" {
+		t.Errorf("Description = %q, want Jl. Contoh No. 3", received.Description)
 	}
-	if received.SerialNumber != "CDTCAF857ECE" {
-		t.Errorf("SerialNumber = %q, want CDTCAF857ECE", received.SerialNumber)
+	if received.SerialNumber != "CDTC00000007" {
+		t.Errorf("SerialNumber = %q, want CDTC00000007", received.SerialNumber)
 	}
 }
 

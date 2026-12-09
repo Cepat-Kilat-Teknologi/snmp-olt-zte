@@ -352,7 +352,7 @@ Full suite:    20/20 packages pass
 **Listener:**
 - Parse snmpTrapOID (offline/online/unknown)
 - Parse ONU data OIDs (name, type, description, serial)
-- Serial number comma-strip ("1,CDTCAF857ECE" → "CDTCAF857ECE")
+- Serial number comma-strip ("1,CDTC00000007" → "CDTC00000007")
 - Board/PON encoding (board1Base/board2Base math)
 - OID prefix collision handling (`.1.1` vs `.1.18`)
 - Unrecognized traps, empty variables, nil callback

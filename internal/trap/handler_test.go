@@ -31,7 +31,7 @@ func TestHandleEvent_VerifiedOffline_LOS(t *testing.T) {
 		result: model.ONUCustomerInfo{
 			ID:                1,
 			Name:              "Customer-023",
-			Description:       "Perumahan Graha Ria Blok F No.6",
+			Description:       "Jl. Contoh No. 1",
 			OnuType:           "F670LV7.1",
 			SerialNumber:      "ZTEGC12345678",
 			Status:            "LOS",

@@ -21,7 +21,7 @@ var testEvent = model.TrapEvent{
 	EventType:    "LOS",
 	Status:       "offline",
 	Name:         "Customer-023",
-	Description:  "Perumahan Graha Ria Blok F No.6",
+	Description:  "Jl. Contoh No. 1",
 	OnuType:      "F670LV7.1",
 	SerialNumber: "ZTEGC12345678",
 	RXPower:      "-22.50",
@@ -542,7 +542,7 @@ func TestDiscordFormatter_Format_AllFields(t *testing.T) {
 	if v := fieldMap["Serial Number"]; v != "ZTEGC12345678" {
 		t.Errorf("Serial Number = %q, want ZTEGC12345678", v)
 	}
-	if v := fieldMap["Address"]; v != "Perumahan Graha Ria Blok F No.6" {
+	if v := fieldMap["Address"]; v != "Jl. Contoh No. 1" {
 		t.Errorf("Address = %q", v)
 	}
 	if v := fieldMap["Last Offline"]; !strings.Contains(v, "WIB") {
@@ -767,7 +767,7 @@ func TestTelegramFormatter_Format_AllFields(t *testing.T) {
 	text := payload.Text
 	for _, expected := range []string{
 		"CRITICAL", "LOS", "Customer-023", "ZTEGC12345678", "F670LV7.1",
-		"-22.50 dBm", "Perumahan Graha Ria Blok F No.6",
+		"-22.50 dBm", "Jl. Contoh No. 1",
 		"1x24 hours", "WIB", "1/5/23",
 	} {
 		if !strings.Contains(text, expected) {
@@ -980,7 +980,7 @@ var batchEvents = []model.TrapEvent{
 		Timestamp: time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC),
 		Board:     1, PON: 5, OnuID: 23,
 		EventType: "LOS", Status: "offline",
-		Name: "Budi Santoso", Description: "Perumahan Graha Ria",
+		Name: "Pelanggan H", Description: "Jl. Contoh",
 		SerialNumber: "ZTEGC12345678", RXPower: "-22.50",
 		LastOffline: "2026-04-20 17:00:00",
 	},
@@ -988,8 +988,8 @@ var batchEvents = []model.TrapEvent{
 		Timestamp: time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC),
 		Board:     1, PON: 13, OnuID: 40,
 		EventType: "LOS", Status: "offline",
-		Name: "Widya Sofani", Description: "Kejambon RT 007/003",
-		SerialNumber: "ZXICCC94FA71",
+		Name: "Pelanggan G", Description: "Jl. Contoh No. 2",
+		SerialNumber: "ZXIC00000008",
 		LastOffline:  "2026-04-20 17:05:00",
 	},
 }
@@ -1010,11 +1010,11 @@ func TestDiscordFormatter_FormatBatch(t *testing.T) {
 	if !strings.Contains(embed.Title, "2 ONU") {
 		t.Errorf("title = %q, want 2 ONU", embed.Title)
 	}
-	if !strings.Contains(embed.Description, "Budi Santoso") {
-		t.Errorf("desc missing Budi Santoso")
+	if !strings.Contains(embed.Description, "Pelanggan H") {
+		t.Errorf("desc missing Pelanggan H")
 	}
-	if !strings.Contains(embed.Description, "Widya Sofani") {
-		t.Errorf("desc missing Widya Sofani")
+	if !strings.Contains(embed.Description, "Pelanggan G") {
+		t.Errorf("desc missing Pelanggan G")
 	}
 	if !strings.Contains(embed.Description, "> ") {
 		t.Errorf("desc missing quote separator")

@@ -1389,7 +1389,7 @@ components:
         description:
           type: string
           description: ONU location/address
-          example: "Perumahan Graha Ria Blok F No.6"
+          example: "Jl. Contoh No. 1"
         onu_type:
           type: string
           example: "F670LV7.1"
