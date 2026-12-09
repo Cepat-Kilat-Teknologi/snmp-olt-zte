@@ -16,7 +16,7 @@ Example deployment configurations for the SNMP OLT ZTE C320/C300 monitoring serv
 ```bash
 cd examples/docker
 cp .env.example .env
-# Edit .env with your OLT IP and credentials
+# Edit .env: OLT IP, SNMP community, API_KEY and REDIS_PASSWORD are required
 docker compose up -d
 ```
 
@@ -26,14 +26,16 @@ helm repo add snmp-olt https://cepat-kilat-teknologi.github.io/snmp-olt-zte/
 helm repo update
 helm install olt-monitor snmp-olt/snmp-olt-zte \
   --set snmp.host=192.168.1.1 \
-  --set snmp.community=your-community
+  --set snmp.community=your-community \
+  --set auth.apiKey=your-api-key
 ```
 
 ### Helm (from Source)
 ```bash
 helm install olt-monitor examples/helm/snmp-olt-zte \
   --set snmp.host=192.168.1.1 \
-  --set snmp.community=your-community
+  --set snmp.community=your-community \
+  --set auth.apiKey=your-api-key
 ```
 
 ### Kustomize
@@ -58,8 +60,13 @@ root `README.md` and `examples/helm/snmp-olt-zte/README.md`.
 
 ## Image
 
-All examples default to the latest released image; pin a version tag for
+Examples pin the image to the current release (`3.5.0`). Tags published for
+`cepatkilatteknologi/snmp-olt-zte` and `ghcr.io/cepat-kilat-teknologi/snmp-olt-zte`:
+`latest` (main), `X.Y.Z`, `X.Y` and `sha-<short>`. Pin a version tag for
 reproducible deploys.
 
-Available tags: `latest`, semver releases (e.g. `3.1.0`, `3.0.0`), and the
-`3` / `3.0` rolling channels.
+## Authentication
+
+`APP_ENV` defaults to `production`, and in production the service refuses to
+start without `API_KEY` or `API_USERS`. Every example sets one. Redis is
+required in every deployment.

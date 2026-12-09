@@ -17,13 +17,14 @@ Thank you for installing {{ include "snmp-olt-zte.fullname" . }}!
   echo http://$SERVICE_IP:{{ .Values.service.port }}
 {{- else if contains "ClusterIP" .Values.service.type }}
   kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "snmp-olt-zte.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
-  echo "Visit http://127.0.0.1:{{ .Values.service.port }}/health to verify the service is running"
+  echo "Visit http://127.0.0.1:{{ .Values.service.port }}/healthz to verify the service is running"
 {{- end }}
 
-2. Health check endpoint:
-  curl http://<SERVICE_URL>:{{ .Values.service.port }}/health
+2. Health and readiness endpoints:
+  curl http://<SERVICE_URL>:{{ .Values.service.port }}/healthz
+  curl http://<SERVICE_URL>:{{ .Values.service.port }}/readyz
 
-3. API endpoints (requires X-API-Key header if auth.apiKey is set):
+3. API endpoints (send the key in the X-API-Key header; it is required unless APP_ENV=development):
   GET /api/v1/onu                    - List all ONUs
   GET /api/v1/onu/{board}/{pon}      - List ONUs on a specific board/pon
   GET /api/v1/onu/{board}/{pon}/{id} - Get ONU detail
