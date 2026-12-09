@@ -1,6 +1,6 @@
-# Contributing to Go SNMP OLT ZTE C320
+# Contributing to snmp-olt-zte
 
-Thank you for your interest in contributing to this project! We welcome contributions from the community.
+Contributions are welcome. This guide covers setup, coding standards and the pull request process.
 
 ## Table of Contents
 
@@ -32,7 +32,7 @@ By participating in this project, you agree to maintain a respectful and inclusi
 - Docker & Docker Compose
 - Task (task runner)
 - Git
-- A ZTE C320 OLT device or SNMP simulator for testing (optional)
+- A ZTE C320 or C300 OLT, or an SNMP simulator, for testing (optional)
 
 ### Fork and Clone
 
@@ -58,9 +58,12 @@ cp .env.example .env
 2. Update `.env` with your local configuration:
 ```bash
 # SNMP Configuration (for testing)
-SNMP_HOST=192.168.1.1  # Your OLT IP
+SNMP_HOST=192.0.2.1  # Your OLT IP
 SNMP_PORT=161
-SNMP_COMMUNITY=public
+SNMP_COMMUNITY=<your-community>
+
+# Auth (production refuses to start without a key)
+APP_ENV=development
 
 # Redis Configuration
 REDIS_HOST=localhost
@@ -81,30 +84,22 @@ task dev
 
 ### Branching Strategy
 
-We use a simplified Git Flow:
-
-- `main` - Production-ready code
-- `develop` - Integration branch for features
-- `feature/*` - Feature branches
-- `bugfix/*` - Bug fix branches
-- `hotfix/*` - Urgent production fixes
+`main` is the only long-lived branch and is protected. Work on a short-lived
+branch off `main` and open a pull request.
 
 ### Creating a Feature Branch
 
 ```bash
-# Update your local develop branch
-git checkout develop
-git pull upstream develop
-
-# Create a feature branch
+git fetch upstream
+git checkout main
+git merge upstream/main
 git checkout -b feature/your-feature-name
 ```
 
 ### Branch Naming Convention
 
 - Features: `feature/add-onu-filtering`
-- Bug fixes: `bugfix/fix-redis-timeout`
-- Hotfixes: `hotfix/critical-snmp-error`
+- Bug fixes: `fix/redis-timeout`
 - Documentation: `docs/update-api-readme`
 - Tests: `test/add-handler-tests`
 
@@ -135,26 +130,27 @@ golangci-lint run
 
 ```
 .
-├── api/              # OpenAPI 3.1 specification
-├── app/              # Application setup and routing
-├── cmd/              # Application entrypoints
-│   └── api/         # API server entrypoint
-├── config/          # Configuration (env-based, OID generation)
-├── internal/        # Private application code
-│   ├── errors/     # Typed error system (validation, SNMP, Redis, config)
-│   ├── handler/    # HTTP handlers with request ID correlation
-│   ├── middleware/ # Auth, CORS, rate limiting, security, validation
-│   ├── model/      # Data models
-│   ├── repository/ # SNMP connection pool, Redis cache operations
-│   ├── trap/       # SNMP Trap listener, handler, webhook
-│   ├── usecase/    # Business logic, singleflight, background refresh
-│   └── utils/      # OID extractors, power converters, response helpers
-├── scripts/         # Testing scripts (trap testing)
-└── pkg/            # Public libraries
-    ├── graceful/   # Graceful shutdown
-    ├── pagination/ # Pagination calculation
-    ├── redis/      # Redis client factory
-    └── snmp/       # SNMP connection setup
+├── api/              # OpenAPI specification
+├── app/              # Application setup, routing, registry wiring
+├── cmd/
+│   ├── api/          # API server entrypoint
+│   └── healthcheck/  # Container healthcheck binary
+├── config/           # Environment config, OID generation, OLT registry
+├── examples/         # Docker, Helm and Kustomize examples
+├── internal/
+│   ├── buildinfo/    # Version metadata
+│   ├── errors/       # Typed error system
+│   ├── handler/      # HTTP handlers
+│   ├── health/       # Liveness and readiness probes
+│   ├── middleware/   # Auth, CORS, rate limiting, security headers, validation
+│   ├── model/        # Data models
+│   ├── repository/   # SNMP connection pool, Redis cache
+│   ├── reqctx/       # Request context and principals
+│   ├── trap/         # SNMP trap listener, power monitor, webhooks
+│   ├── usecase/      # Business logic, singleflight, pre-warm
+│   └── utils/        # OID extractors, converters, response helpers
+├── pkg/              # graceful, logger (zap), metrics, pagination, redis, sentry, snmp, tracing
+└── scripts/          # Trap testing scripts
 ```
 
 ### Naming Conventions
@@ -189,7 +185,7 @@ func (h *OnuHandler) GetByBoardIDAndPonID(w http.ResponseWriter, r *http.Request
 ```go
 // Good
 if err != nil {
-    log.Error().Err(err).Msg("Failed to fetch ONU data from SNMP")
+    logger.Error("fetch ONU data from SNMP", zap.Error(err))
     return apperrors.NewSNMPError("Get", err)
 }
 
@@ -201,22 +197,21 @@ if err != nil {
 
 ### Logging Standards
 
-Use structured logging with zerolog:
+Use structured logging with zap through `pkg/logger`:
 
 ```go
 // Good - structured logging
-log.Info().
-    Int("board_id", boardID).
-    Int("pon_id", ponID).
-    Msg("Fetching ONU information")
+logger.Info("fetching ONU information",
+    zap.Int("board_id", boardID),
+    zap.Int("pon_id", ponID))
 
 // Bad - string concatenation
-log.Info().Msg("Fetching ONU for board " + strconv.Itoa(boardID))
+logger.Info("fetching ONU for board " + strconv.Itoa(boardID))
 ```
 
 **Log Levels:**
 - **ERROR**: Real problems (SNMP failures, Redis connection issues, system errors)
-- **WARN**: Client errors (validation failures, rate limits, cache misses)
+- **WARN**: Client errors (validation failures, rate limits)
 - **INFO**: Successful operations (cache hits, successful API calls)
 - **DEBUG**: Detailed troubleshooting (query details, response sizes)
 
@@ -224,7 +219,8 @@ log.Info().Msg("Fetching ONU for board " + strconv.Itoa(boardID))
 
 ### Unit Tests
 
-All new code must include unit tests with minimum **96% code coverage** for:
+All new code must include unit tests. CI fails when total coverage drops below **80%**; aim higher for:
+
 - Handlers
 - Usecases
 - Repositories
@@ -272,7 +268,7 @@ task test-html
 
 ### Test Coverage Requirements
 
-- **New features**: ≥96% coverage required
+- **New features**: cover the new paths; the CI gate is 80% overall
 - **Bug fixes**: Add tests reproducing the bug
 - **Refactoring**: Maintain or improve existing coverage
 
@@ -282,10 +278,8 @@ task test-html
 
 1. **Update from upstream**:
 ```bash
-git checkout develop
-git pull upstream develop
-git checkout your-feature-branch
-git rebase develop
+git fetch upstream
+git rebase upstream/main
 ```
 
 2. **Run tests**:
@@ -296,8 +290,7 @@ task test
 3. **Check coverage**:
 ```bash
 task test-coverage
-# Ensure overall coverage is ≥96%
-# Current project coverage is 99%
+# Overall coverage must stay at or above 80%
 ```
 
 4. **Format and lint**:
@@ -360,13 +353,12 @@ Fixes #456
 git push origin your-feature-branch
 ```
 
-2. Go to GitHub and create a Pull Request from your branch to `develop`
+2. Go to GitHub and create a Pull Request from your branch to `main`
 
 3. Fill in the PR template with:
    - **Description**: What does this PR do?
    - **Motivation**: Why is this change needed?
    - **Testing**: How was this tested?
-   - **Screenshots**: If UI changes (not applicable for API)
    - **Checklist**: Complete all items
 
 ### PR Review Process
@@ -421,20 +413,19 @@ task dev  # Uses Air automatically
 
 ### Debugging
 
-Enable debug logging:
+Run in development mode (debug logging, auth optional without a key):
 
 ```bash
 export APP_ENV=development
-export LOG_LEVEL=debug
 ```
 
 ### Testing with Real OLT
 
-If you have access to a ZTE C320 OLT:
+If you have access to a ZTE C320 or C300 OLT:
 
 ```bash
 # Update .env
-SNMP_HOST=<your-olt-ip>
+SNMP_HOST=192.0.2.1
 SNMP_COMMUNITY=<your-community-string>
 
 # Start service
@@ -452,13 +443,8 @@ task load-test
 ## Questions?
 
 - Open a GitHub Discussion for questions
-- Join our community chat (if available)
-- Email maintainers (check README.md)
+- Email admin@ckt.co.id for private matters
 
 ## License
 
 By contributing, you agree that your contributions will be licensed under the MIT License.
-
----
-
-Thank you for contributing! 
