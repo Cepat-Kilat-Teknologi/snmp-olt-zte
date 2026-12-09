@@ -62,3 +62,4 @@ AGENTS.md
 # Screenshots and dev tool artifacts
 .playwright-mcp/
 graphify-out/
+tmp/

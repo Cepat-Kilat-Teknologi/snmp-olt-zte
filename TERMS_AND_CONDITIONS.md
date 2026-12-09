@@ -47,7 +47,7 @@ You may NOT use the Software to:
 
 ### 3.2 Device Access
 
-- You must have legal authorization to access and monitor any ZTE C320 OLT or other network devices using this Software
+- You must have legal authorization to access and monitor any ZTE C320 or C300 OLT or other network devices using this Software
 - Unauthorized access to network devices may violate laws including but not limited to the Computer Fraud and Abuse Act (CFAA) in the United States or equivalent laws in other jurisdictions
 - You are solely responsible for ensuring you have proper authorization before deploying this Software
 
@@ -59,7 +59,7 @@ The Software is protected by copyright and other intellectual property laws. The
 
 ### 4.2 Trademarks
 
-"snmp-olt-zte", "CKT Dev", and any associated logos or branding are trademarks of their respective owners. Use of these trademarks requires prior written permission except as necessary for reasonable and customary use in describing the origin of the Software.
+"snmp-olt-zte", "Cepat Kilat Teknologi", and any associated logos or branding are trademarks of their respective owners. Use of these trademarks requires prior written permission except as necessary for reasonable and customary use in describing the origin of the Software.
 
 ### 4.3 Third-Party Components
 
@@ -69,7 +69,7 @@ The Software includes or depends upon third-party open source components, each g
 - Chi Router (MIT License)
 - GoSNMP (BSD License)
 - Redis Go Client (BSD-2-Clause License)
-- Zerolog (MIT License)
+- Zap (MIT License)
 - And others listed in `go.mod`
 
 ## 5. Disclaimer of Warranties
@@ -294,7 +294,7 @@ BY USING THE SOFTWARE, YOU ACKNOWLEDGE THAT YOU HAVE READ THESE TERMS AND CONDIT
 **MIT License Summary** (Full text in LICENSE file):
 
 ```
-Copyright (c) 2024-2025 CKT Dev
+Copyright (c) 2025 Cepat Kilat Teknologi
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
