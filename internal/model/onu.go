@@ -72,10 +72,11 @@ type OnuOnlyID struct {
 
 // OnuSerialNumber struct is a struct that represents the ONU serial number
 type OnuSerialNumber struct {
-	Board        int    `json:"board"`         // Board ID
-	PON          int    `json:"pon"`           // PON ID
-	ID           int    `json:"onu_id"`        // ONU ID
-	SerialNumber string `json:"serial_number"` // Serial Number
+	Board        int    `json:"board"`                  // Board ID
+	PON          int    `json:"pon"`                    // PON ID
+	ID           int    `json:"onu_id"`                 // ONU ID
+	SerialNumber string `json:"serial_number"`          // Serial Number
+	SerialError  bool   `json:"serial_error,omitempty"` // True when the ONU exists but its serial could not be read
 }
 
 // PaginationResult struct is a struct that represents the pagination result

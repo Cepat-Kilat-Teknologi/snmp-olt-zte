@@ -301,7 +301,16 @@ curl -sS localhost:8081/api/v1/board/2/pon/7/onu/4 | jq
 ### Get Empty ONU IDs
 ```shell
 curl -sS localhost:8081/api/v1/board/2/pon/5/onu_id/empty | jq
+
+# Force a fresh SNMP walk, bypassing + refreshing the free-ID cache
+curl -sS 'localhost:8081/api/v1/board/2/pon/5/onu_id/empty?nocache=true' | jq
 ```
+
+The free-ID list is cached for `REDIS_EMPTY_ONU_ID_TTL` seconds (default 60).
+Pass `?nocache=true` to read live from SNMP and refresh the cache, for example
+right before a client offers an ONU ID for provisioning. A failed cache write is
+logged and the fresh list is still returned. The flag is also accepted on the
+multi-OLT path `/api/v1/olt/{id}/board/{b}/pon/{p}/onu_id/empty`.
 
 ### Get ONU IDs with Serial Numbers
 ```shell
@@ -318,6 +327,10 @@ checks (e.g. a provisioning client verifying an ONU right before a delete/replac
 a stale cached snapshot right after a provision would otherwise hide the OLT's
 real state. The flag is also accepted on the multi-OLT path
 `/api/v1/olt/{id}/board/{b}/pon/{p}/onu_id_sn`.
+
+If the serial read for an ONU fails (after one retry), the ONU is still listed
+with an empty `serial_number` and `"serial_error": true`, so a client does not
+mistake an existing ONU for a missing one. A list with such entries is not cached.
 
 ### Update Empty ONU ID Cache
 ```shell
@@ -349,6 +362,9 @@ curl -sS 'http://localhost:8081/api/v1/paginate/board/2/pon/8?limit=3&page=2' | 
 ```shell
 curl -sS -X DELETE localhost:8081/api/v1/board/2/pon/7/cache/clear | jq
 ```
+
+This purges the ONU info, serial-list and empty ONU ID caches for the PON. Call
+it after a write so the next read reflects the OLT.
 
 ### Uplink / Card Auto-Detect
 ```shell
@@ -567,7 +583,7 @@ Tested with k6 (100 VUs, 1m40s) against a real ZTE C320 OLT:
 - **ONU list**: 30 min TTL (configurable via `REDIS_ONU_INFO_TTL`), background refresh at 20% expiry
 - **ONU detail**: 15 min TTL (configurable via `REDIS_ONU_DETAIL_TTL`), fallback from cached list
 - **ONU serial numbers**: 30 min TTL, cached in Redis (`onu_id_sn`); bypass + refresh with `?nocache=true` for pre-write existence checks that need a live read
-- **Empty ONU IDs**: 5 min TTL (configurable via `REDIS_EMPTY_ONU_ID_TTL`)
+- **Empty ONU IDs**: 1 min TTL (configurable via `REDIS_EMPTY_ONU_ID_TTL`)
 - **Cache pre-warming**: every board/PON combination of the configured boards (`BoardPonMap`) is scanned at startup (`CACHE_PREWARM=true`)
 - **SNMP concurrency limit**: Max 5 concurrent operations (`SNMP_MAX_CONCURRENT=5`)
 - **Connection pool**: 4 parallel SNMP connections

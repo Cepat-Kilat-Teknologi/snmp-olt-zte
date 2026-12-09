@@ -7,8 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `REDIS_EMPTY_ONU_ID_TTL` defaults to 60 seconds (was 300), so the free-ID list
+  goes stale less often. Set the variable to keep the old value.
+
 ### Fixed
 
+- `GET .../onu_id/empty` accepts `?nocache=true` (also on the multi-OLT path) to
+  walk SNMP live and refresh the cache. A failed cache write is logged and the
+  list is still returned.
+- `DELETE .../cache/clear` also purges the empty ONU ID cache of the PON.
+- `GET .../onu_id_sn` keeps every walked ONU. A failed serial read is retried once;
+  if it fails again the ONU is listed with an empty serial and `serial_error: true`,
+  and the partial list is not cached.
 - The registry poller no longer starts when `OLTS` or `OLTS_FILE` is set. A static
   OLT list takes precedence over `REGISTRY_URL`, and polling used to overwrite it.
 - Removed the `/ready` entry from the security-header, logger and metrics exempt

@@ -22,10 +22,10 @@ func TestCacheKeyNamespacing(t *testing.T) {
 
 func TestWithNoCache(t *testing.T) {
 	ctx := context.Background()
-	if noCacheFromContext(ctx) {
+	if NoCacheFromContext(ctx) {
 		t.Error("plain context must not be no-cache")
 	}
-	if !noCacheFromContext(WithNoCache(ctx)) {
+	if !NoCacheFromContext(WithNoCache(ctx)) {
 		t.Error("WithNoCache context must report no-cache")
 	}
 }

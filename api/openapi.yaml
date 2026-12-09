@@ -511,6 +511,12 @@ paths:
       parameters:
         - $ref: "#/components/parameters/BoardId"
         - $ref: "#/components/parameters/PonId"
+        - name: nocache
+          in: query
+          required: false
+          description: When `true`, walk SNMP live, bypass the empty ONU ID cache and refresh it with the result.
+          schema:
+            type: boolean
       responses:
         "200":
           description: List of empty ONU IDs retrieved successfully
@@ -849,6 +855,12 @@ paths:
         - $ref: "#/components/parameters/OltId"
         - $ref: "#/components/parameters/BoardId"
         - $ref: "#/components/parameters/PonId"
+        - name: nocache
+          in: query
+          required: false
+          description: When `true`, walk SNMP live, bypass the empty ONU ID cache and refresh it with the result.
+          schema:
+            type: boolean
       responses:
         "200":
           description: List of empty ONU IDs retrieved successfully
@@ -1494,6 +1506,9 @@ components:
         serial_number:
           type: string
           example: ZTEGC12345678
+        serial_error:
+          type: boolean
+          description: Present and true when the serial read failed after a retry; `serial_number` is then empty.
       required:
         - board
         - pon
