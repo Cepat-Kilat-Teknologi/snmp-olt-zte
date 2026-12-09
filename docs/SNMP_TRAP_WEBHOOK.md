@@ -56,7 +56,7 @@ via SNMP before sending to eliminate false alarms.
 |----------|-------|--------|----------|------------------|
 | CRITICAL | Broken Red | LOS, LOSi, LOFi, Offline, AuthFailed, PowerOff | 5 min | Mandatory customer visit within 1x24 hours |
 | HIGH | Medium Orange | Logging, Synchronization (stuck) | 1 hr | Mandatory visit within 1x24 hours if Hard Restart does not resolve |
-| MEDIUM | Low Yellow | HighRxPower (> -8 dBm), LowRxPower (< -28 dBm) | 4 hr | Mandatory visit within 2x24 hours after notification |
+| MEDIUM | Low Yellow | HighRxPower (> -8 dBm), LowRxPower (< -25 dBm) | 4 hr | Mandatory visit within 2x24 hours after notification |
 | LOW | Info Blue | DyingGasp | 8 hr | Coordinate with customer to ensure no electrical issues |
 
 > **i18n:** Action messages are configurable via `TRAP_ACTION_CRITICAL`, `TRAP_ACTION_HIGH`,
@@ -95,7 +95,7 @@ via SNMP before sending to eliminate false alarms.
 1. PowerMonitor scans all ONUs across all Board/PON
 2. Parses RX Power → compares against thresholds:
    - `> -8 dBm` → HighRxPower (overload risk)
-   - `< -28 dBm` → LowRxPower (weak signal, approaching LOS)
+   - `< -25 dBm` → LowRxPower (weak signal, approaching LOS)
 3. `Batcher.Add()` to MEDIUM queue (dedup by Board/PON/ONU)
 4. Every 4 hours → flush:
    - Re-verify RX Power via fresh SNMP GET
@@ -166,7 +166,8 @@ next flush. It is sent only after the status is confirmed.
 
 ### Failed Webhook Delivery
 
-After `TRAP_WEBHOOK_RETRIES` attempts, the batch stays queued and is re-verified
+Each send makes `TRAP_WEBHOOK_RETRIES` retries after the first attempt, with
+exponential backoff. If all of them fail, the batch stays queued and is re-verified
 and sent again on the next flush. This covers network errors, 5xx, 408 and 429.
 Other 4xx responses drop the batch with an error log. The queue is in memory, so
 a restart still clears it. If the webhook accepts a message but its response is
@@ -174,7 +175,7 @@ lost, the alarm can arrive twice.
 
 ### Multi-Platform Formatter
 
-Auto-detect platform dari URL, override via `TRAP_WEBHOOK_TYPE`:
+Auto-detect the platform from the URL, override via `TRAP_WEBHOOK_TYPE`:
 
 | URL Pattern | Platform | Format |
 |-------------|----------|--------|
@@ -182,6 +183,9 @@ Auto-detect platform dari URL, override via `TRAP_WEBHOOK_TYPE`:
 | `hooks.slack.com` | Slack | Attachments + blocks, `===` separator |
 | `api.telegram.org/bot` | Telegram | HTML, `===` separator |
 | Other | Generic | Raw JSON array |
+
+A Telegram webhook without `TRAP_WEBHOOK_CHAT_ID` falls back to the generic
+format and logs a warning.
 
 ### Batch Message Format
 
@@ -210,6 +214,23 @@ Mandatory customer visit within 1x24 hours
 
 > Action text is configurable via `TRAP_ACTION_*` env vars for i18n.
 
+## Registry-Managed Webhook
+
+When `REGISTRY_URL` is set, the webhook settings (URL, type, chat ID, enabled,
+retries, timeout) are read from the registry (`GET /v1/webhook`) and refreshed in
+the background, so a change applies without a restart. Without a registry, the
+`TRAP_WEBHOOK_*` variables are used.
+
+## Webhook Endpoints
+
+Both endpoints are under `/api/v1` and use the current webhook settings and
+platform formatter. They send once, without retries.
+
+| Method | Path | Body | Result |
+|--------|------|------|--------|
+| POST | `/api/v1/webhook/test` | none | Sends a test notification. 400 if the webhook is disabled or has no URL, 502 if delivery fails. |
+| POST | `/api/v1/webhook/notify` | `{"name": "...", "description": "...", "status": "..."}` | Sends a custom notification. `name` defaults to `Notification`, `status` to `alert`. A disabled webhook returns 200 and skips the send. 502 if delivery fails. |
+
 ## Environment Variables
 
 ### Webhook Configuration
@@ -223,7 +244,7 @@ Mandatory customer visit within 1x24 hours
 | `TRAP_WEBHOOK_URL` | (empty) | Webhook endpoint URL |
 | `TRAP_WEBHOOK_TYPE` | (auto-detect) | Override: `discord\|slack\|telegram\|generic` |
 | `TRAP_WEBHOOK_CHAT_ID` | (empty) | Telegram chat/group ID |
-| `TRAP_WEBHOOK_RETRIES` | `3` | Retry attempts on failure |
+| `TRAP_WEBHOOK_RETRIES` | `3` | Retries after the first attempt (so up to 4 attempts) |
 | `TRAP_WEBHOOK_TIMEOUT` | `10` | HTTP timeout per request (seconds) |
 
 ### Per-Severity Action Messages (i18n)
@@ -248,8 +269,8 @@ Mandatory customer visit within 1x24 hours
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `TRAP_CRITICAL_REPEAT` | `60` | Re-notify interval for CRITICAL (minutes, 0 = once only) |
-| `TRAP_HIGH_REPEAT` | `60` | Re-notify interval for HIGH (minutes) |
+| `TRAP_CRITICAL_REPEAT` | `0` | Re-notify interval for CRITICAL (minutes, 0 = once only) |
+| `TRAP_HIGH_REPEAT` | `0` | Re-notify interval for HIGH (minutes) |
 | `TRAP_MEDIUM_REPEAT` | `0` | Re-notify interval for MEDIUM (minutes) |
 | `TRAP_LOW_REPEAT` | `0` | Re-notify interval for LOW (minutes) |
 
@@ -296,27 +317,19 @@ internal/trap/
   ├── batcher.go             # Per-severity batch queue + dedup + re-verify
   ├── power_monitor.go       # Periodic RX power scanner (MEDIUM source)
   ├── webhook.go             # HTTP client with retry + backoff
+  ├── webhook_active.go      # Active webhook sender used by the test/notify endpoints
+  ├── allowlist.go           # TRAP_ALLOWED_SOURCES source filter
   ├── formatter.go           # Interface + severity helpers + factory
   ├── formatter_discord.go   # Discord rich embed format
   ├── formatter_slack.go     # Slack attachments + blocks format
   ├── formatter_telegram.go  # Telegram HTML format
   ├── formatter_generic.go   # Raw JSON fallback
-  ├── listener_test.go       # Listener + parser tests
-  ├── handler_test.go        # Handler + verify + resolve tests
-  ├── batcher_test.go        # Batcher + dedup + re-verify tests
-  ├── power_monitor_test.go  # Power monitor tests
-  ├── webhook_test.go        # Webhook client + retry tests
-  └── formatter_test.go      # All formatter + batch format tests
+  └── *_test.go              # Unit and fuzz tests for each file above
 ```
 
-## Test Coverage
+## Tests
 
-```
-internal/trap: 100.0% of statements
-Full suite:    20/20 packages pass
-```
-
-### Test Scenarios Covered
+Scenarios covered:
 
 **Handler:**
 - Verified offline (LOS, DyingGasp, PowerOff, AuthFailed, Logging, Syncing) → alert
@@ -366,32 +379,4 @@ Full suite:    20/20 packages pass
 - Invalid cron/timezone handling
 - Panic recovery in scan
 
-## Changelog
-
-### Added
-- Multi-platform webhook formatter (Discord, Slack, Telegram, Generic)
-- 4-tier severity system (CRITICAL/HIGH/MEDIUM/LOW) with color, label, action
-- Per-severity batch intervals with configurable env vars
-- Event deduplication per ONU within batch window
-- Double SNMP verification (on trap receive + on batch flush)
-- Cache invalidation before every SNMP status check
-- Recovery detection: online ONU removed from batch queue
-- MEDIUM events routed through batcher (was direct webhook)
-- OLT SSH alias (`olt` command in `.zshrc`)
-- Webhook test CLI (`cmd/webhook-test/`)
-
-### Changed
-- Trap handler no longer trusts trap OID for event type, always verifies via SNMP
-- Listener parses snmpTrapOID, ONU name/type/description/serial from trap PDU
-- OID prefix matching uses `.` suffix to avoid collision (`.1.1` vs `.1.18`)
-- Handler `ONUDetailFetcher` interface extended with `InvalidateONUCache`
-- PowerMonitor routes alerts through batcher when available
-
-### Fixed
-- False alarm: online ONU reported as LOS (trap OID mapping removed)
-- Stale cache: handler now invalidates before every SNMP verify
-- Race condition: ONU recovers between trap and flush → re-verify catches it
-- Duplicate entries: same ONU appearing multiple times in batch
-- OID prefix collision: serial OID matched by type OID prefix
-- Severity migration: ONU can only exist in one severity queue at a time, re-adding to a different severity removes from the old queue
-- Batcher re-verify: flush checks that ONU still matches the severity of its queue before sending (prevents stale severity mismatch)
+See [CHANGELOG.md](../CHANGELOG.md) for version history.
