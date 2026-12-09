@@ -1,9 +1,31 @@
-# Monitoring OLT ZTE C320 & C300 with SNMP
+<div align="center">
+
+# snmp-olt-zte
+
+**REST API for monitoring ZTE C320 and C300 OLTs over SNMP**
+
 [![ci](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/ci.yml/badge.svg)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/security/code-scanning)
+[![Gitleaks](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/gitleaks.yml/badge.svg)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/gitleaks.yml)
 [![Go Report Card](https://goreportcard.com/badge/github.com/Cepat-Kilat-Teknologi/snmp-olt-zte)](https://goreportcard.com/report/github.com/Cepat-Kilat-Teknologi/snmp-olt-zte)
 [![codecov](https://codecov.io/gh/Cepat-Kilat-Teknologi/snmp-olt-zte/graph/badge.svg?token=NB3N7GMUX3)](https://codecov.io/gh/Cepat-Kilat-Teknologi/snmp-olt-zte)
-[![Helm Chart](https://img.shields.io/badge/helm-v3.2.4-blue)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/releases/latest)
 
+[![Release](https://img.shields.io/github/v/release/Cepat-Kilat-Teknologi/snmp-olt-zte)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/releases/latest)
+[![Go version](https://img.shields.io/github/go-mod/go-version/Cepat-Kilat-Teknologi/snmp-olt-zte)](go.mod)
+[![Helm chart](https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2FCepat-Kilat-Teknologi%2Fsnmp-olt-zte%2Fmain%2Fexamples%2Fhelm%2Fsnmp-olt-zte%2FChart.yaml&query=%24.version&label=helm&prefix=v&color=0f1689)](examples/helm/snmp-olt-zte)
+[![GHCR](https://img.shields.io/badge/ghcr.io-image-2496ed?logo=docker&logoColor=white)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkgs/container/snmp-olt-zte)
+[![OpenAPI 3.1](https://img.shields.io/badge/OpenAPI-3.1-6ba539?logo=openapiinitiative&logoColor=white)](api/openapi.yaml)
+[![License: MIT](https://img.shields.io/github/license/Cepat-Kilat-Teknologi/snmp-olt-zte)](LICENSE)
+
+<img src="docs/assets/architecture.gif" alt="Request and trap flow animation" width="860">
+
+<sub>Request and trap flow (illustration)</sub>
+
+[What it does](#what-it-does) · [Quick Start](#getting-started) · [API](#api-endpoints) · [Helm](#helm-repository) · [OpenAPI](api/openapi.yaml) · [Changelog](CHANGELOG.md)
+
+</div>
+
+> [!NOTE]
 > **Repository moved (v3.2.0).** This project was previously published as
 > `github.com/Cepat-Kilat-Teknologi/go-snmp-olt-zte-c320` (C320 only). It is now
 > the multi-OLT adapter for C320 and C300 at
@@ -11,9 +33,33 @@
 > The service ships as a container image and Helm chart, not as an importable Go
 > library.
 
-REST API service for monitoring ZTE **C320 and C300** OLT devices via SNMP protocol, built with Go. Provides real-time ONU information including status, optical power levels, uptime, and serial numbers across all board/PON combinations. C300 and C320 V2.1.0 share the same MIB tree and ifIndex encoding, a single image serves both; only the populated GPON slots differ (configured via `OLT_BOARDS`).
+## What it does
 
-### Tech Stack
+Poll your ZTE OLTs over SNMP and get clean JSON back: ONU status, optical power, uptime and serial numbers for every board and PON. A Redis cache and a pooled SNMP client keep the OLT from being hammered, and a trap listener pushes alerts to your chat when an ONU drops.
+
+| You want | You get |
+|----------|---------|
+| ONU status and RX power | `GET /api/v1/board/{b}/pon/{p}` |
+| One ONU in detail | `GET /api/v1/board/{b}/pon/{p}/onu/{id}` |
+| Free ONU IDs for provisioning | `GET /api/v1/board/{b}/pon/{p}/onu_id/empty` |
+| Offline alerts in Discord, Slack, Telegram | SNMP trap listener plus webhook |
+| Many OLTs, many tenants | `OLTS`, `REGISTRY_URL`, `API_USERS` |
+
+### Key Features
+
+| | Feature | Detail |
+|---|---------|--------|
+| :zap: | Fast reads | Redis cache with pre-warming, singleflight dedup, batched SNMP Get and BulkWalk |
+| :electric_plug: | One image, two models | ZTE C320 and C300 share one MIB tree; slots set with `OLT_BOARDS` |
+| :office: | Multi-OLT | `OLTS`, `OLTS_FILE` or a live `REGISTRY_URL`; each OLT has its own pool, topology and cache namespace |
+| :lock: | Multi-tenant | `API_USERS` limits each key to its own OLTs (other OLTs answer 404) |
+| :bell: | Real-time alerts | Trap listener and RX power monitor (interval or cron) post to Discord, Slack, Telegram or a generic webhook |
+| :mag: | Auto-detect | `GET /uplinks` discovers uplink and card topology from ENTITY-MIB and IF-MIB |
+| :package: | Ready to deploy | Distroless image on GHCR, Helm chart, Prometheus metrics, OpenAPI 3.1 spec, 99% test coverage |
+
+<details>
+<summary>Tech stack</summary>
+
 * [Go 1.26](https://go.dev/) - Programming language
 * [Chi](https://github.com/go-chi/chi/) - Lightweight HTTP router
 * [GoSNMP](https://github.com/gosnmp/gosnmp) - SNMP library with BulkWalk support
@@ -28,31 +74,7 @@ REST API service for monitoring ZTE **C320 and C300** OLT devices via SNMP proto
 * [Air](https://github.com/air-verse/air) - Hot reload for development
 * [k6](https://k6.io/) - Load testing
 
-### Key Features
-- **ZTE C320 & C300 in one image**: identical MIB/ifIndex encoding; only the
-  populated GPON slots differ (`OLT_BOARDS`, per-slot PON counts `slot:pons`)
-- **Multi-OLT in a single instance** (`OLTS` / `OLTS_FILE` / `REGISTRY_URL`):
-  any mix of C320/C300, each with its own SNMP pool, slot topology, and
-  namespaced Redis cache; per-OLT paths `/api/v1/olt/{id}/...` + per-OLT
-  readiness probes
-- **Dynamic OLT registry** (`REGISTRY_URL` mode): OLTs are added, removed,
-  and updated at runtime without a restart. A background poller fetches the
-  OLT list from the OLT registry every 30s and reconciles the diff, only
-  changed OLTs reconnect, unchanged OLTs keep their live SNMP connections
-- **Per-tenant access control** (`API_USERS`): each API key sees only the OLTs
-  it owns (cross-tenant → 404); `role:"admin"` sees all
-- **Uplink/card auto-detect** (`GET /uplinks`): ENTITY-MIB + IF-MIB topology
-  discovery, detection-only
-- SNMP connection pool (4 connections) with concurrency semaphore (max 5 concurrent ops)
-- Redis caching with configurable TTL and cache pre-warming at startup
-- Cron-based and interval-based scheduling for RX Power monitor
-- API key authentication (optional, via `X-API-Key` header)
-- Singleflight request deduplication to prevent SNMP storms
-- Batched SNMP Get (4 OIDs per request) and BulkWalk for optimal performance
-- Consistent JSON response format with structured error details
-- SNMP Trap listener for real-time ONU offline detection with webhook notification
-- RX Power monitor with configurable high/low thresholds and cron scheduling
-- 99% test coverage
+</details>
 
 ### API Documentation
 - OpenAPI 3.1 spec: [`api/openapi.yaml`](api/openapi.yaml)
@@ -229,6 +251,14 @@ ghcr.io/cepat-kilat-teknologi/snmp-olt-zte:3.5.0
 
 ## API Endpoints
 
+<div align="center">
+
+<img src="docs/assets/demo.gif" alt="Terminal session calling the API" width="860">
+
+<sub>Sample session; responses are example data</sub>
+
+</div>
+
 ### Health, Readiness and Build Info
 No authentication needed.
 
@@ -366,6 +396,15 @@ curl -sS -X DELETE localhost:8081/api/v1/board/2/pon/7/cache/clear | jq
 This purges the ONU info, serial-list and empty ONU ID caches for the PON. Call
 it after a write so the next read reflects the OLT.
 
+### Clear Cache for One ONU
+```shell
+curl -sS -X DELETE localhost:8081/api/v1/board/2/pon/7/onu/4/cache/clear | jq
+```
+
+This drops the cached detail of that ONU plus the PON's ONU list, serial-list and
+empty ONU ID caches, so the next read of the PON is fresh. The multi-OLT path
+`/api/v1/olt/{id}/board/{b}/pon/{p}/onu/{onu_id}/cache/clear` is also accepted.
+
 ### Uplink / Card Auto-Detect
 ```shell
 curl -sS localhost:8081/api/v1/uplinks | jq
@@ -487,6 +526,10 @@ TRAP_WEBHOOK_TYPE=discord          # discord|slack|telegram|generic (auto-detect
 TRAP_WEBHOOK_CHAT_ID=              # Required for Telegram only
 ```
 
+Two authenticated endpoints send a notification through the configured webhook:
+`POST /api/v1/webhook/test` (test message) and `POST /api/v1/webhook/notify`
+(custom `name`, `description`, `status`).
+
 See [`docs/SNMP_TRAP_WEBHOOK.md`](docs/SNMP_TRAP_WEBHOOK.md) for full architecture documentation.
 
 ### RX Power Monitor
@@ -582,7 +625,7 @@ Tested with k6 (100 VUs, 1m40s) against a real ZTE C320 OLT:
 ### Caching Strategy
 - **ONU list**: 30 min TTL (configurable via `REDIS_ONU_INFO_TTL`), background refresh at 20% expiry
 - **ONU detail**: 15 min TTL (configurable via `REDIS_ONU_DETAIL_TTL`), fallback from cached list
-- **ONU serial numbers**: 30 min TTL, cached in Redis (`onu_id_sn`); bypass + refresh with `?nocache=true` for pre-write existence checks that need a live read
+- **ONU serial numbers**: 30 min TTL (follows `REDIS_ONU_INFO_TTL`), cached in Redis (`onu_id_sn`); bypass + refresh with `?nocache=true` for pre-write existence checks that need a live read
 - **Empty ONU IDs**: 1 min TTL (configurable via `REDIS_EMPTY_ONU_ID_TTL`)
 - **Cache pre-warming**: every board/PON combination of the configured boards (`BoardPonMap`) is scanned at startup (`CACHE_PREWARM=true`)
 - **SNMP concurrency limit**: Max 5 concurrent operations (`SNMP_MAX_CONCURRENT=5`)
