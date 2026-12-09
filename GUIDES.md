@@ -1,6 +1,6 @@
-# Deployment Guide - Go SNMP OLT ZTE C320
+# Deployment Guide - snmp-olt-zte
 
-Complete guide for deploying the Go SNMP OLT ZTE C320 service in various environments.
+Guide for deploying the snmp-olt-zte service (ZTE C320 and C300 OLTs) in various environments.
 
 ## Table of Contents
 
@@ -12,6 +12,7 @@ Complete guide for deploying the Go SNMP OLT ZTE C320 service in various environ
   - [Kubernetes](#kubernetes)
   - [Systemd Service](#systemd-service)
   - [Binary Deployment](#binary-deployment)
+- [Deployment Examples](#deployment-examples)
 - [Production Checklist](#production-checklist)
 - [Monitoring and Logging](#monitoring-and-logging)
 - [Scaling](#scaling)
@@ -37,7 +38,7 @@ Complete guide for deploying the Go SNMP OLT ZTE C320 service in various environ
 - Docker 20.10+ and Docker Compose 2.0+ (for Docker deployment)
 - Go 1.26+ (for binary deployment)
 - Redis 7.0+ (standalone or external)
-- Network access to ZTE C320 OLT (SNMP port 161)
+- Network access to the ZTE C320 or C300 OLT (SNMP port 161)
 
 ### Network Requirements
 
@@ -57,9 +58,7 @@ Create a `.env` file in the project root:
 APP_ENV=production
 
 # Server Configuration
-SERVER_HOST=0.0.0.0
 SERVER_PORT=8081
-SERVER_MODE=release
 
 # SNMP Configuration (REQUIRED)
 SNMP_HOST=192.168.1.1        # Your OLT IP address
@@ -74,7 +73,7 @@ REDIS_PASSWORD=               # Set strong password in production!
 REDIS_DB=0
 REDIS_MIN_IDLE_CONNECTIONS=10
 REDIS_POOL_SIZE=100
-REDIS_POOL_TIMEOUT=30
+REDIS_POOL_TIMEOUT=30         # seconds; the code default is 240
 
 # Cache TTL Configuration
 REDIS_ONU_INFO_TTL=1800           # ONU list cache TTL (30 min)
@@ -94,8 +93,9 @@ CORS_ALLOWED_HEADERS=Accept,Authorization,Content-Type,X-API-Key,X-Request-ID
 CORS_ALLOW_CREDENTIALS=true
 CORS_MAX_AGE=3600
 
-# API Key Authentication (Optional)
-# Set to enable API key validation on /api/v1 routes
+# API Key Authentication (required in production)
+# The service refuses to start with APP_ENV=production unless API_KEY or
+# API_USERS is set. All /api/v1 routes require the X-API-Key header.
 API_KEY=your-secret-api-key
 
 # GPON slot topology (single OLT). C320 -> "1,2"; a C300 mixes cards per slot,
@@ -120,7 +120,7 @@ OLT_PONS_PER_BOARD=16
 # IPs or CIDRs whose X-Forwarded-For / X-Real-IP are honored. Empty (default) =
 # TCP peer address only. From a trusted peer the XFF chain is walked right to left
 # to the first hop that is not a trusted proxy. A malformed entry fails startup.
-# RATE_LIMIT_TRUSTED_PROXIES=10.42.0.0/16
+# RATE_LIMIT_TRUSTED_PROXIES=203.0.113.0/24
 
 # Optional CIDR allowlist for POST /api/v1/test (comma-separated CIDRs).
 # Loopback, unspecified, link-local, multicast, broadcast, and fd00:ec2::254
@@ -138,8 +138,8 @@ OLT_PONS_PER_BOARD=16
 1. **SNMP Community**: Use a strong, unique community string
 2. **Redis Password**: Set `REDIS_PASSWORD` with a strong password
 3. **TLS**: Enable HTTPS in production (`USE_TLS=true`)
-4. **CORS**: Restrict `CORS_ALLOWED_ORIGINS` to your domain only
-5. **API Key**: Set `API_KEY` to protect API endpoints
+4. **CORS**: Restrict `CORS_ALLOWED_ORIGINS` to your domain only. The default allows any origin
+5. **API Key**: Set `API_KEY` or `API_USERS`; production refuses to start without one
 6. **Trap Webhook**: Use HTTPS for `TRAP_WEBHOOK_URL` in production
 
 ### SNMP Trap Configuration
@@ -203,16 +203,16 @@ nano .env  # Edit with production values
 docker compose up -d
 ```
 
-5. **Verify deployment:**
+4. **Verify deployment:**
 ```bash
 # Check container status
-docker-compose ps
+docker compose ps
 
 # Check logs
-docker-compose logs -f
+docker compose logs -f
 
 # Test API
-curl http://localhost:8081/
+curl http://localhost:8081/healthz
 ```
 
 #### Docker Compose with External Redis
@@ -221,8 +221,6 @@ If you have an external Redis instance:
 
 **docker-compose.override.yaml:**
 ```yaml
-version: '3.8'
-
 services:
   app:
     image: cepatkilatteknologi/snmp-olt-zte:latest
@@ -336,6 +334,7 @@ type: Opaque
 stringData:
   snmp-community: "your_snmp_community"
   redis-password: "your_redis_password"
+  api-key: "your_api_key"
 ```
 
 **3. Deploy Redis:**
@@ -427,6 +426,11 @@ spec:
             secretKeyRef:
               name: olt-secrets
               key: snmp-community
+        - name: API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: olt-secrets
+              key: api-key
         - name: REDIS_HOST
           value: "redis"
         - name: REDIS_PORT
@@ -453,13 +457,13 @@ spec:
             cpu: "1000m"
         livenessProbe:
           httpGet:
-            path: /
+            path: /healthz
             port: 8081
           initialDelaySeconds: 30
           periodSeconds: 10
         readinessProbe:
           httpGet:
-            path: /
+            path: /readyz
             port: 8081
           initialDelaySeconds: 5
           periodSeconds: 5
@@ -496,8 +500,8 @@ For bare-metal Linux servers:
 
 **1. Build binary:**
 ```bash
-task app-build
-# Binary will be in ./bin/api
+make build
+# Binary will be in ./bin/snmp-olt-zte
 ```
 
 **2. Create service user:**
@@ -508,10 +512,10 @@ sudo useradd -r -s /bin/false olt-service
 **3. Install binary:**
 ```bash
 sudo mkdir -p /opt/snmp-olt-zte
-sudo cp ./bin/api /opt/snmp-olt-zte/
-sudo cp .env.production /opt/snmp-olt-zte/.env
+sudo cp ./bin/snmp-olt-zte /opt/snmp-olt-zte/
+sudo cp .env.example /opt/snmp-olt-zte/.env  # then edit; set API_KEY
 sudo chown -R olt-service:olt-service /opt/snmp-olt-zte
-sudo chmod 755 /opt/snmp-olt-zte/api
+sudo chmod 755 /opt/snmp-olt-zte/snmp-olt-zte
 ```
 
 **4. Create systemd service:**
@@ -530,7 +534,7 @@ User=olt-service
 Group=olt-service
 WorkingDirectory=/opt/snmp-olt-zte
 EnvironmentFile=/opt/snmp-olt-zte/.env
-ExecStart=/opt/snmp-olt-zte/api
+ExecStart=/opt/snmp-olt-zte/snmp-olt-zte
 Restart=on-failure
 RestartSec=5s
 StandardOutput=journal
@@ -581,12 +585,12 @@ nano .env  # Edit configuration
 
 **3. Run:**
 ```bash
-./bin/api
+./bin/snmp-olt-zte
 ```
 
 **4. Run in background (with nohup):**
 ```bash
-nohup ./bin/api > logs/app.log 2>&1 &
+nohup ./bin/snmp-olt-zte > logs/app.log 2>&1 &
 ```
 
 ## Deployment Examples
@@ -606,12 +610,14 @@ docker compose up -d
 # From Helm repository (recommended)
 helm repo add snmp-olt https://cepat-kilat-teknologi.github.io/snmp-olt-zte/
 helm install olt-monitor snmp-olt/snmp-olt-zte \
-  --set snmp.host=192.168.1.1 \
+  --set auth.apiKey=change-me \
+  --set snmp.host=192.0.2.1 \
   --set snmp.community=your-community
 
 # From source
 helm install olt-monitor examples/helm/snmp-olt-zte \
-  --set snmp.host=192.168.1.1 \
+  --set auth.apiKey=change-me \
+  --set snmp.host=192.0.2.1 \
   --set snmp.community=your-community
 ```
 
@@ -698,11 +704,11 @@ sudo journalctl -u snmp-olt-zte --since "1 hour ago"
 
 ### Horizontal Scaling
 
-The service is stateless and can be scaled horizontally:
+The service keeps its state in Redis and can be scaled horizontally. Each replica runs its own trap listener and webhook batcher, so with `TRAP_ENABLED=true` more than one replica sends duplicate webhook messages. Run the trap listener on a single replica:
 
 **Docker Compose:**
 ```bash
-docker-compose up -d --scale app=3
+docker compose up -d --scale app=3
 ```
 
 **Kubernetes:**
@@ -741,7 +747,7 @@ server {
 **1. SNMP Connection Timeout**
 ```bash
 # Test SNMP connectivity
-snmpwalk -v2c -c public 192.168.1.1 system
+snmpwalk -v2c -c <your-community> 192.0.2.1 system
 
 # Check firewall
 sudo ufw status
@@ -759,12 +765,9 @@ docker logs redis
 
 **3. High Memory Usage**
 ```bash
-# Check goroutine leaks
-curl http://localhost:8081/debug/pprof/goroutine?debug=1
-
 # Adjust Redis pool size (reduce if memory limited)
-REDIS_POOL_SIZE=1000
-REDIS_MIN_IDLE_CONNECTIONS=50
+REDIS_POOL_SIZE=50
+REDIS_MIN_IDLE_CONNECTIONS=5
 ```
 
 **4. Slow API Response**
@@ -781,7 +784,6 @@ redis-cli FLUSHDB
 Enable debug logging:
 ```bash
 export APP_ENV=development
-export LOG_LEVEL=debug
 ```
 
 ---
