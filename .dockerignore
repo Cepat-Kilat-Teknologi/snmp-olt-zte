@@ -46,7 +46,6 @@ test-results/
 Thumbs.db
 
 # Examples and local
-/sumitroajiprabowo/
 examples/kustomize/overlays/*-dev/
 
 # AI assistant tooling — local only, never committed
