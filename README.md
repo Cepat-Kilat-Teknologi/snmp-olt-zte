@@ -366,6 +366,15 @@ curl -sS -X DELETE localhost:8081/api/v1/board/2/pon/7/cache/clear | jq
 This purges the ONU info, serial-list and empty ONU ID caches for the PON. Call
 it after a write so the next read reflects the OLT.
 
+### Clear Cache for One ONU
+```shell
+curl -sS -X DELETE localhost:8081/api/v1/board/2/pon/7/onu/4/cache/clear | jq
+```
+
+This drops the cached detail of that ONU plus the PON's ONU list, serial-list and
+empty ONU ID caches, so the next read of the PON is fresh. The multi-OLT path
+`/api/v1/olt/{id}/board/{b}/pon/{p}/onu/{onu_id}/cache/clear` is also accepted.
+
 ### Uplink / Card Auto-Detect
 ```shell
 curl -sS localhost:8081/api/v1/uplinks | jq
@@ -487,6 +496,10 @@ TRAP_WEBHOOK_TYPE=discord          # discord|slack|telegram|generic (auto-detect
 TRAP_WEBHOOK_CHAT_ID=              # Required for Telegram only
 ```
 
+Two authenticated endpoints send a notification through the configured webhook:
+`POST /api/v1/webhook/test` (test message) and `POST /api/v1/webhook/notify`
+(custom `name`, `description`, `status`).
+
 See [`docs/SNMP_TRAP_WEBHOOK.md`](docs/SNMP_TRAP_WEBHOOK.md) for full architecture documentation.
 
 ### RX Power Monitor
@@ -582,7 +595,7 @@ Tested with k6 (100 VUs, 1m40s) against a real ZTE C320 OLT:
 ### Caching Strategy
 - **ONU list**: 30 min TTL (configurable via `REDIS_ONU_INFO_TTL`), background refresh at 20% expiry
 - **ONU detail**: 15 min TTL (configurable via `REDIS_ONU_DETAIL_TTL`), fallback from cached list
-- **ONU serial numbers**: 30 min TTL, cached in Redis (`onu_id_sn`); bypass + refresh with `?nocache=true` for pre-write existence checks that need a live read
+- **ONU serial numbers**: 30 min TTL (follows `REDIS_ONU_INFO_TTL`), cached in Redis (`onu_id_sn`); bypass + refresh with `?nocache=true` for pre-write existence checks that need a live read
 - **Empty ONU IDs**: 1 min TTL (configurable via `REDIS_EMPTY_ONU_ID_TTL`)
 - **Cache pre-warming**: every board/PON combination of the configured boards (`BoardPonMap`) is scanned at startup (`CACHE_PREWARM=true`)
 - **SNMP concurrency limit**: Max 5 concurrent operations (`SNMP_MAX_CONCURRENT=5`)
