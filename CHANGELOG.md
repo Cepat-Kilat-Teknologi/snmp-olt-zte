@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.1] - 2026-12-09
+
 ### Changed
 
 - `REDIS_EMPTY_ONU_ID_TTL` defaults to 60 seconds (was 300), so the free-ID list
@@ -33,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Build with Go 1.26.12 (standard library security fixes).
+
+### Documentation
+
+- README: new header with badges, an animated architecture diagram, a short
+  overview, a feature table and a terminal demo (`docs/assets/`).
 
 ## [3.5.0] - 2026-12-08
 
@@ -614,7 +621,8 @@ No endpoint URLs changed. Only the JSON envelope of responses changed. Health en
 - Docker support
 - Air hot reload for development
 
-[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.0...HEAD
+[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.1...HEAD
+[3.5.1]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.3.3...v3.4.0
 [3.3.5]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.3.4...v3.3.5
