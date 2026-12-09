@@ -94,7 +94,7 @@ type TrapConfig struct {
 type CacheConfig struct {
 	ONUInfoTTL    int  // REDIS_ONU_INFO_TTL (seconds, default 1800 = 30min)
 	ONUDetailTTL  int  // REDIS_ONU_DETAIL_TTL (seconds, default 900 = 15min)
-	EmptyOnuIDTTL int  // REDIS_EMPTY_ONU_ID_TTL (seconds, default 300 = 5min)
+	EmptyOnuIDTTL int  // REDIS_EMPTY_ONU_ID_TTL (seconds, default 60 = 1min)
 	PreWarm       bool // CACHE_PREWARM (default true)
 }
 
@@ -341,7 +341,7 @@ func LoadConfig() (*Config, error) {
 	cfg.CacheCfg = CacheConfig{
 		ONUInfoTTL:    getEnvAsInt("REDIS_ONU_INFO_TTL", 1800),
 		ONUDetailTTL:  getEnvAsInt("REDIS_ONU_DETAIL_TTL", 900),
-		EmptyOnuIDTTL: getEnvAsInt("REDIS_EMPTY_ONU_ID_TTL", 300),
+		EmptyOnuIDTTL: getEnvAsInt("REDIS_EMPTY_ONU_ID_TTL", 60),
 		PreWarm:       getEnv("CACHE_PREWARM", "true") == "true",
 	}
 

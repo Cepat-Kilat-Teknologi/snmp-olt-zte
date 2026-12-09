@@ -174,8 +174,13 @@ func (o *OnuHandler) GetEmptyOnuID(w http.ResponseWriter, r *http.Request) {
 		zap.Int("pon_id", ponIDInt),
 	)
 
+	ctx := r.Context()
+	if r.URL.Query().Get("nocache") == "true" {
+		ctx = usecase.WithNoCache(ctx)
+	}
+
 	// Call usecase to get data from SNMP
-	onuIDEmptyList, err := o.ponUsecase.GetEmptyOnuID(r.Context(), boardIDInt, ponIDInt)
+	onuIDEmptyList, err := o.ponUsecase.GetEmptyOnuID(ctx, boardIDInt, ponIDInt)
 	if err != nil {
 		log.Error("failed_to_get_empty_onu_ids_from_snmp",
 			zap.Error(err),

@@ -1478,17 +1478,21 @@ func TestDeleteCache_UsesGenerateRedisKey(t *testing.T) {
 		t.Errorf("Expected no error, got %v", err)
 	}
 
-	// Verify both ONU info key and serial list key are deleted
+	// Verify the ONU info, serial list and empty ONU ID keys are deleted
 	expectedInfoKey := GenerateRedisKey(RedisKeyTypeONUInfo, 1, 1)
 	expectedSerialKey := fmt.Sprintf("board_%d_pon_%d_serial_list", 1, 1)
-	if len(capturedKeys) != 2 {
-		t.Errorf("Expected 2 delete calls, got %d", len(capturedKeys))
+	if len(capturedKeys) != 3 {
+		t.Errorf("Expected 3 delete calls, got %d", len(capturedKeys))
 	} else {
 		if capturedKeys[0] != expectedInfoKey {
 			t.Errorf("Expected first Redis key to be %s, got %s", expectedInfoKey, capturedKeys[0])
 		}
 		if capturedKeys[1] != expectedSerialKey {
 			t.Errorf("Expected second Redis key to be %s, got %s", expectedSerialKey, capturedKeys[1])
+		}
+		expectedEmptyKey := GenerateRedisKey(RedisKeyTypeEmptyOnuID, 1, 1)
+		if capturedKeys[2] != expectedEmptyKey {
+			t.Errorf("Expected third Redis key to be %s, got %s", expectedEmptyKey, capturedKeys[2])
 		}
 	}
 }
@@ -1519,8 +1523,9 @@ func TestDeleteCache_NamespacesKeyForNamedOLT(t *testing.T) {
 
 	wantInfo := "olt_c300_" + GenerateRedisKey(RedisKeyTypeONUInfo, 1, 1)
 	wantSerial := "olt_c300_board_1_pon_1_serial_list"
-	if len(capturedKeys) != 2 || capturedKeys[0] != wantInfo || capturedKeys[1] != wantSerial {
-		t.Errorf("named-OLT purge deleted %v, want [%s %s]", capturedKeys, wantInfo, wantSerial)
+	wantEmpty := "olt_c300_" + GenerateRedisKey(RedisKeyTypeEmptyOnuID, 1, 1)
+	if len(capturedKeys) != 3 || capturedKeys[0] != wantInfo || capturedKeys[1] != wantSerial || capturedKeys[2] != wantEmpty {
+		t.Errorf("named-OLT purge deleted %v, want [%s %s %s]", capturedKeys, wantInfo, wantSerial, wantEmpty)
 	}
 }
 
@@ -2377,6 +2382,106 @@ func TestGetEmptyOnuID_FromCache(t *testing.T) {
 	}
 }
 
+func TestGetEmptyOnuID_CacheHitMakesNoSNMPCall(t *testing.T) {
+	cfg := createTestConfig()
+	var walks atomic.Int32
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkFunc: func(oid string, walkFn func(pdu gosnmp.SnmpPDU) error) error {
+			walks.Add(1)
+			return nil
+		},
+	}
+	redisRepo := &mockRedisRepository{
+		GetOnuIDCtxFunc: func(ctx context.Context, key string) ([]model.OnuID, error) {
+			return []model.OnuID{{Board: 1, PON: 1, ID: 7}}, nil
+		},
+	}
+	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+	if _, err := uc.GetEmptyOnuID(context.Background(), 1, 1); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if walks.Load() != 0 {
+		t.Errorf("cache hit must not walk SNMP, got %d walks", walks.Load())
+	}
+}
+
+func TestGetEmptyOnuID_NoCacheWalksAndResaves(t *testing.T) {
+	cfg := createTestConfig()
+	var walks, reads, saves atomic.Int32
+	var saved []model.OnuID
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkFunc: func(oid string, walkFn func(pdu gosnmp.SnmpPDU) error) error {
+			walks.Add(1)
+			return walkFn(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("ONU1")})
+		},
+	}
+	redisRepo := &mockRedisRepository{
+		GetOnuIDCtxFunc: func(ctx context.Context, key string) ([]model.OnuID, error) {
+			reads.Add(1)
+			return []model.OnuID{{Board: 1, PON: 1, ID: 1}}, nil // stale: says ID 1 is free
+		},
+		SetOnuIDCtxFunc: func(ctx context.Context, key string, seconds int, onuID []model.OnuID) error {
+			saves.Add(1)
+			saved = onuID
+			return nil
+		},
+	}
+	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+	result, err := uc.GetEmptyOnuID(WithNoCache(context.Background()), 1, 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if walks.Load() != 1 || reads.Load() != 0 || saves.Load() != 1 {
+		t.Errorf("walks=%d reads=%d saves=%d, want 1/0/1", walks.Load(), reads.Load(), saves.Load())
+	}
+	if len(result) == 0 || result[0].ID != 2 || len(saved) != len(result) {
+		t.Errorf("fresh list must skip the used ID 1 and be re-saved, got first=%v saved=%d", result, len(saved))
+	}
+}
+
+func TestGetEmptyOnuID_NoCacheDoesNotShareSingleflightWithCachedRead(t *testing.T) {
+	cfg := createTestConfig()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	var walks atomic.Int32
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkFunc: func(oid string, walkFn func(pdu gosnmp.SnmpPDU) error) error {
+			walks.Add(1)
+			return nil
+		},
+	}
+	redisRepo := &mockRedisRepository{
+		GetOnuIDCtxFunc: func(ctx context.Context, key string) ([]model.OnuID, error) {
+			close(started)
+			<-release
+			return []model.OnuID{{Board: 1, PON: 1, ID: 1}}, nil
+		},
+	}
+	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+	done := make(chan struct{})
+	go func() {
+		_, _ = uc.GetEmptyOnuID(context.Background(), 1, 1)
+		close(done)
+	}()
+	<-started
+
+	if _, err := uc.GetEmptyOnuID(WithNoCache(context.Background()), 1, 1); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if walks.Load() != 1 {
+		t.Errorf("nocache read must walk SNMP instead of joining the cached read, walks=%d", walks.Load())
+	}
+	close(release)
+	<-done
+}
+
 // Test GetEmptyOnuID when Redis save fails
 func TestGetEmptyOnuID_RedisSaveError(t *testing.T) {
 	cfg := &config.Config{
@@ -2410,11 +2515,14 @@ func TestGetEmptyOnuID_RedisSaveError(t *testing.T) {
 
 	usecase := NewOnuUsecase(snmpRepo, redisRepo, cfg)
 	ctx := context.Background()
-	_, err := usecase.GetEmptyOnuID(ctx, 1, 1)
+	result, err := usecase.GetEmptyOnuID(ctx, 1, 1)
 
-	// The function returns error when Redis save fails
-	if err == nil {
-		t.Error("Expected error when Redis save fails")
+	// A failed cache save is logged only; the walked list is still returned.
+	if err != nil {
+		t.Errorf("Expected no error when Redis save fails, got %v", err)
+	}
+	if len(result) != MaxOnuIDPerPon-1 {
+		t.Errorf("Expected %d empty IDs, got %d", MaxOnuIDPerPon-1, len(result))
 	}
 }
 
@@ -3459,6 +3567,48 @@ func TestDeleteCache_DeletesSerialListKey(t *testing.T) {
 	}
 }
 
+func TestDeleteCache_DeletesEmptyOnuIDKey(t *testing.T) {
+	cfg := createTestConfig()
+	var deletedKeys []string
+	redisRepo := &mockRedisRepository{
+		DeleteFunc: func(ctx context.Context, key string) error {
+			deletedKeys = append(deletedKeys, key)
+			return nil
+		},
+	}
+	uc := NewOnuUsecase(&mockSnmpRepository{}, redisRepo, cfg)
+	if err := uc.DeleteCache(context.Background(), 1, 1); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := GenerateRedisKey(RedisKeyTypeEmptyOnuID, 1, 1)
+	found := false
+	for _, k := range deletedKeys {
+		if k == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected %q to be deleted, deleted keys: %v", want, deletedKeys)
+	}
+}
+
+func TestDeleteCache_EmptyOnuIDDeleteErrorIsIgnored(t *testing.T) {
+	cfg := createTestConfig()
+	emptyKey := GenerateRedisKey(RedisKeyTypeEmptyOnuID, 1, 1)
+	redisRepo := &mockRedisRepository{
+		DeleteFunc: func(ctx context.Context, key string) error {
+			if key == emptyKey {
+				return errors.New("delete failed")
+			}
+			return nil
+		},
+	}
+	uc := NewOnuUsecase(&mockSnmpRepository{}, redisRepo, cfg)
+	if err := uc.DeleteCache(context.Background(), 1, 1); err != nil {
+		t.Errorf("empty_onu_id delete failure must be logged only, got %v", err)
+	}
+}
+
 func TestInvalidateONUCache(t *testing.T) {
 	cfg := createTestConfig()
 	var deletedKeys []string
@@ -3573,6 +3723,85 @@ func TestGetOnuIDAndSerialNumber_SaveCacheError(t *testing.T) {
 	_, err := uc.GetOnuIDAndSerialNumber(context.Background(), 1, 1)
 	if err != nil {
 		t.Errorf("Expected no error (save failure is logged only), got %v", err)
+	}
+}
+
+func serialTestRepos(failOID string, failFirstOnly bool, gets map[string]int, saves *atomic.Int32) (*mockSnmpRepository, *mockRedisRepository) {
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkFunc: func(oid string, walkFn func(pdu gosnmp.SnmpPDU) error) error {
+			for _, id := range []string{"1", "2"} {
+				if err := walkFn(gosnmp.SnmpPDU{Name: oid + "." + id, Type: gosnmp.OctetString, Value: []byte("ONU" + id)}); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		GetFunc: func(oids []string) (*gosnmp.SnmpPacket, error) {
+			gets[oids[0]]++
+			if oids[0] == failOID && (!failFirstOnly || gets[oids[0]] == 1) {
+				return nil, errors.New("snmp timeout")
+			}
+			return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Name: oids[0], Type: gosnmp.OctetString, Value: []byte("SN-OK")}}}, nil
+		},
+	}
+	redisRepo := &mockRedisRepository{
+		GetONUSerialListFunc: func(ctx context.Context, key string) ([]model.OnuSerialNumber, error) {
+			return nil, errors.New("cache miss")
+		},
+		SaveONUSerialListFunc: func(ctx context.Context, key string, seconds int, list []model.OnuSerialNumber) error {
+			saves.Add(1)
+			return nil
+		},
+	}
+	return snmpRepo, redisRepo
+}
+
+func TestGetOnuIDAndSerialNumber_SerialReadFailureKeepsONU(t *testing.T) {
+	cfg := createTestConfig()
+	failOID := cfg.OltCfg.BaseOID1 + ".1.1.3.2"
+	gets := map[string]int{}
+	var saves atomic.Int32
+	snmpRepo, redisRepo := serialTestRepos(failOID, false, gets, &saves)
+
+	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+	list, err := uc.GetOnuIDAndSerialNumber(context.Background(), 1, 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected both walked ONUs, got %+v", list)
+	}
+	if list[0].SerialError || list[0].SerialNumber != "SN-OK" {
+		t.Errorf("ONU 1 should be intact, got %+v", list[0])
+	}
+	if !list[1].SerialError || list[1].SerialNumber != "" || list[1].ID != 2 {
+		t.Errorf("ONU 2 should be kept with serial_error, got %+v", list[1])
+	}
+	if gets[failOID] != 2 {
+		t.Errorf("failed serial read must be retried once, got %d GETs", gets[failOID])
+	}
+	if saves.Load() != 0 {
+		t.Errorf("a partial list must not be cached, saves=%d", saves.Load())
+	}
+}
+
+func TestGetOnuIDAndSerialNumber_SerialRetrySucceeds(t *testing.T) {
+	cfg := createTestConfig()
+	failOID := cfg.OltCfg.BaseOID1 + ".1.1.3.2"
+	gets := map[string]int{}
+	var saves atomic.Int32
+	snmpRepo, redisRepo := serialTestRepos(failOID, true, gets, &saves)
+
+	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
+	list, err := uc.GetOnuIDAndSerialNumber(context.Background(), 1, 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(list) != 2 || list[1].SerialError || list[1].SerialNumber != "SN-OK" {
+		t.Errorf("retry should recover the serial, got %+v", list)
+	}
+	if saves.Load() != 1 {
+		t.Errorf("a complete list must be cached, saves=%d", saves.Load())
 	}
 }
 

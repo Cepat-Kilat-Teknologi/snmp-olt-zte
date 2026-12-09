@@ -548,8 +548,10 @@ func (u *onuUsecase) GetByBoardIDPonIDAndOnuID(ctx context.Context, boardID, pon
 }
 
 func (u *onuUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]model.OnuID, error) {
-	// Set key for simple flight
-	key := fmt.Sprintf("empty_onu_id:%d:%d", boardID, ponID)
+	noCache := NoCacheFromContext(ctx)
+	// The no-cache flag is part of the key so a forced fresh read never joins
+	// an in-flight cached read.
+	key := fmt.Sprintf("empty_onu_id:%d:%d:nocache=%t", boardID, ponID, noCache)
 
 	// Using simple flight to prevent duplicate requests for the same data
 	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
@@ -563,12 +565,12 @@ func (u *onuUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]m
 		// Redis Key using helper function
 		redisKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
 
-		// Try to get data from Redis using the GetOnuIDCtx method with context and Redis key as a parameter
-		cachedOnuData, err := u.redisRepository.GetOnuIDCtx(workCtx, redisKey)
-		if err == nil && cachedOnuData != nil {
-			logger.WithRequestID(workCtx).Info("empty_onu_ids_cache_hit", zap.String("redis_key", redisKey))
-			// If data exists in Redis, return data from Redis
-			return cachedOnuData, nil
+		if !noCache {
+			cachedOnuData, err := u.redisRepository.GetOnuIDCtx(workCtx, redisKey)
+			if err == nil && cachedOnuData != nil {
+				logger.WithRequestID(workCtx).Info("empty_onu_ids_cache_hit", zap.String("redis_key", redisKey))
+				return cachedOnuData, nil
+			}
 		}
 
 		// Perform SNMP Walk to get ONU ID and ONU Name
@@ -618,14 +620,15 @@ func (u *onuUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]m
 			return emptyOnuIDList[i].ID < emptyOnuIDList[j].ID
 		})
 
-		// Set data to Redis
-		err = u.redisRepository.SetOnuIDCtx(workCtx, redisKey, u.cfg.CacheCfg.EmptyOnuIDTTL, emptyOnuIDList)
+		// A failed cache save must not fail a read that already succeeded.
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(workCtx), 5*time.Second)
+		err = u.redisRepository.SetOnuIDCtx(saveCtx, redisKey, u.cfg.CacheCfg.EmptyOnuIDTTL, emptyOnuIDList)
+		cancel()
 		if err != nil {
 			logger.WithRequestID(workCtx).Error("redis_save_empty_onu_ids_failed", zap.Error(err), zap.String("redis_key", redisKey))
-			return nil, err
+		} else {
+			logger.WithRequestID(workCtx).Info("empty_onu_ids_saved_to_redis", zap.String("redis_key", redisKey))
 		}
-
-		logger.WithRequestID(workCtx).Info("empty_onu_ids_saved_to_redis", zap.String("redis_key", redisKey))
 
 		return emptyOnuIDList, nil
 	})
@@ -650,13 +653,13 @@ func WithNoCache(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noCacheCtxKey{}, true)
 }
 
-func noCacheFromContext(ctx context.Context) bool {
+func NoCacheFromContext(ctx context.Context) bool {
 	v, _ := ctx.Value(noCacheCtxKey{}).(bool)
 	return v
 }
 
 func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID int) ([]model.OnuSerialNumber, error) {
-	noCache := noCacheFromContext(ctx)
+	noCache := NoCacheFromContext(ctx)
 	// Include the no-cache flag in the singleflight key so a forced fresh read
 	// cannot coalesce onto an in-flight cached read.
 	key := fmt.Sprintf("onu_id_and_serial_number:%d:%d:nocache=%t", boardID, ponID, noCache)
@@ -709,17 +712,27 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 		var onuSerialNumberList []model.OnuSerialNumber
 
 		// Loop through onuIDList to get ONU Serial Number
+		partial := false
 		for _, onuInfo := range onuIDList {
-			// Get Data ONU Serial Number from SNMP Walk using the getSerialNumber method
 			onuSerialNumber, err := u.getSerialNumber(workCtx, oltConfig.OnuSerialNumberOID, strconv.Itoa(onuInfo.ID))
-			if err == nil {
-				onuSerialNumberList = append(onuSerialNumberList, model.OnuSerialNumber{
-					Board:        boardID,
-					PON:          ponID,
-					ID:           onuInfo.ID,
-					SerialNumber: onuSerialNumber, // Add serial number to list
-				})
+			if err != nil {
+				// One retry: a failed shared GET is not remembered, so this is a new read.
+				onuSerialNumber, err = u.getSerialNumber(workCtx, oltConfig.OnuSerialNumberOID, strconv.Itoa(onuInfo.ID))
 			}
+			entry := model.OnuSerialNumber{
+				Board:        boardID,
+				PON:          ponID,
+				ID:           onuInfo.ID,
+				SerialNumber: onuSerialNumber,
+			}
+			if err != nil {
+				// The ONU exists (it was walked), so keep it and mark the read as failed.
+				logger.WithRequestID(workCtx).Warn("onu_serial_read_failed", zap.Error(err), zap.Int("board_id", boardID), zap.Int("pon_id", ponID), zap.Int("onu_id", onuInfo.ID))
+				entry.SerialNumber = ""
+				entry.SerialError = true
+				partial = true
+			}
+			onuSerialNumberList = append(onuSerialNumberList, entry)
 		}
 
 		// Sort ONU Serial Number list based on ONU ID ascending
@@ -733,6 +746,11 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 		// existence check, or a singleflight leader that gave up). Tying the save
 		// to the request context produced spurious "context canceled" errors and
 		// left the cache unpopulated.
+		if partial {
+			// Do not cache a list with failed reads, the next call should retry them.
+			logger.WithRequestID(workCtx).Warn("onu_serial_list_not_cached_partial", zap.Int("board_id", boardID), zap.Int("pon_id", ponID))
+			return onuSerialNumberList, nil
+		}
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(workCtx), 5*time.Second)
 		if err := u.redisRepository.SaveONUSerialList(saveCtx, redisKey, u.cfg.CacheCfg.ONUInfoTTL, onuSerialNumberList); err != nil {
 			logger.WithRequestID(workCtx).Error("redis_save_onu_serial_list_failed", zap.Error(err), zap.String("redis_key", redisKey))
@@ -1099,6 +1117,12 @@ func (u *onuUsecase) DeleteCache(ctx context.Context, boardID, ponID int) error 
 	serialKey := u.cacheKey(fmt.Sprintf("board_%d_pon_%d_serial_list", boardID, ponID))
 	if err := u.redisRepository.Delete(ctx, serialKey); err != nil {
 		logger.WithRequestID(ctx).Debug("delete_serial_list_cache_failed", zap.Error(err), zap.String("key", serialKey))
+	}
+
+	// And the free-ID list, so a write is followed by a fresh empty ONU ID read.
+	emptyKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
+	if err := u.redisRepository.Delete(ctx, emptyKey); err != nil {
+		logger.WithRequestID(ctx).Debug("delete_empty_onu_id_cache_failed", zap.Error(err), zap.String("key", emptyKey))
 	}
 
 	logger.WithRequestID(ctx).Info("cache_deleted_successfully",

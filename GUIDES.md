@@ -78,7 +78,7 @@ REDIS_POOL_TIMEOUT=30         # seconds; the code default is 240
 # Cache TTL Configuration
 REDIS_ONU_INFO_TTL=1800           # ONU list cache TTL (30 min)
 REDIS_ONU_DETAIL_TTL=900          # ONU detail cache TTL (15 min)
-REDIS_EMPTY_ONU_ID_TTL=300        # Empty ONU ID cache TTL (5 min)
+REDIS_EMPTY_ONU_ID_TTL=60         # Empty ONU ID cache TTL (1 min)
 CACHE_PREWARM=true                # Pre-warm cache on startup
 
 # TLS/HTTPS Configuration (Production Recommended)

@@ -125,7 +125,7 @@ cache:
   # -- ONU detail cache TTL in seconds (default 15 min)
   onuDetailTTL: 900
   # -- Empty ONU ID cache TTL in seconds (default 5 min)
-  emptyOnuIDTTL: 300
+  emptyOnuIDTTL: 60
   # -- Enable cache pre-warming on startup
   preWarm: true
 

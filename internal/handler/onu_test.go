@@ -9,6 +9,7 @@ import (
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/middleware"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/usecase"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -738,21 +739,57 @@ func TestInvalidateOnuCache_UsecaseError(t *testing.T) {
 }
 
 func TestGetOnuIDAndSerialNumber_NoCacheParam(t *testing.T) {
-	usecase := &mockOnuUsecase{
-		GetOnuIDAndSerialNumberFunc: func(_ context.Context, boardID, ponID int) ([]model.OnuSerialNumber, error) {
-			return []model.OnuSerialNumber{{Board: boardID, PON: ponID, ID: 1, SerialNumber: "ZTEGC1234567"}}, nil
-		},
+	cases := []struct {
+		query string
+		want  bool
+	}{{"?nocache=true", true}, {"", false}}
+	for _, tc := range cases {
+		var got bool
+		uc := &mockOnuUsecase{
+			GetOnuIDAndSerialNumberFunc: func(ctx context.Context, boardID, ponID int) ([]model.OnuSerialNumber, error) {
+				got = usecase.NoCacheFromContext(ctx)
+				return []model.OnuSerialNumber{{Board: boardID, PON: ponID, ID: 1, SerialNumber: "ZTEGC1234567"}}, nil
+			},
+		}
+		h := NewOnuHandler(uc)
+		req := httptest.NewRequest("GET", "/api/v1/board/1/pon/1/onu_id_sn"+tc.query, nil)
+		ctx := context.WithValue(req.Context(), middleware.BoardIDKey, 1)
+		ctx = context.WithValue(ctx, middleware.PonIDKey, 1)
+		w := httptest.NewRecorder()
+		h.GetOnuIDAndSerialNumber(w, req.WithContext(ctx))
+		if w.Code != http.StatusOK {
+			t.Fatalf("want 200, got %d (%s)", w.Code, w.Body.String())
+		}
+		if got != tc.want {
+			t.Errorf("query %q: nocache flag = %v, want %v", tc.query, got, tc.want)
+		}
 	}
-	h := NewOnuHandler(usecase)
+}
 
-	// ?nocache=true exercises the forced-fresh branch (usecase.WithNoCache).
-	req := httptest.NewRequest("GET", "/api/v1/board/1/pon/1/onu_id_sn?nocache=true", nil)
-	ctx := context.WithValue(req.Context(), middleware.BoardIDKey, 1)
-	ctx = context.WithValue(ctx, middleware.PonIDKey, 1)
-	w := httptest.NewRecorder()
-	h.GetOnuIDAndSerialNumber(w, req.WithContext(ctx))
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("want 200, got %d (%s)", w.Code, w.Body.String())
+func TestGetEmptyOnuID_NoCacheParam(t *testing.T) {
+	cases := []struct {
+		query string
+		want  bool
+	}{{"?nocache=true", true}, {"", false}}
+	for _, tc := range cases {
+		var got bool
+		uc := &mockOnuUsecase{
+			GetEmptyOnuIDFunc: func(ctx context.Context, _, _ int) ([]model.OnuID, error) {
+				got = usecase.NoCacheFromContext(ctx)
+				return []model.OnuID{{Board: 1, PON: 1, ID: 5}}, nil
+			},
+		}
+		h := NewOnuHandler(uc)
+		req := httptest.NewRequest("GET", "/api/v1/board/1/pon/1/onu_id/empty"+tc.query, nil)
+		ctx := context.WithValue(req.Context(), middleware.BoardIDKey, 1)
+		ctx = context.WithValue(ctx, middleware.PonIDKey, 1)
+		w := httptest.NewRecorder()
+		h.GetEmptyOnuID(w, req.WithContext(ctx))
+		if w.Code != http.StatusOK {
+			t.Fatalf("want 200, got %d (%s)", w.Code, w.Body.String())
+		}
+		if got != tc.want {
+			t.Errorf("query %q: nocache flag = %v, want %v", tc.query, got, tc.want)
+		}
 	}
 }
