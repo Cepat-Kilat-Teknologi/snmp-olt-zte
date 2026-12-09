@@ -171,7 +171,7 @@ func TestRateLimiter(t *testing.T) {
 		// Tightest possible bucket: 1 rps, burst 1 — a second /test would be 429.
 		handler := RateLimiter(1, 1)(testHandler)
 
-		for _, path := range []string{"/health", "/healthz", "/ready", "/readyz", "/metrics"} {
+		for _, path := range []string{"/health", "/healthz", "/readyz", "/metrics"} {
 			// Hammer each infra path well beyond the burst; all must return 200.
 			for i := 0; i < 20; i++ {
 				req := httptest.NewRequest("GET", path, nil)
@@ -557,7 +557,7 @@ func TestClientRateLimiter_ClockRefillAndEviction(t *testing.T) {
 		})
 		h := rl.Middleware()(okHandler)
 
-		for _, path := range []string{"/health", "/healthz", "/ready", "/readyz", "/metrics"} {
+		for _, path := range []string{"/health", "/healthz", "/readyz", "/metrics"} {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			req.RemoteAddr = "192.0.2.40:1000"
 			rr := httptest.NewRecorder()
@@ -576,7 +576,7 @@ func TestClientRateLimiter_ClockRefillAndEviction(t *testing.T) {
 			req.RemoteAddr = "192.0.2.40:1000"
 			h.ServeHTTP(httptest.NewRecorder(), req)
 		}
-		for _, path := range []string{"/health", "/healthz", "/ready", "/readyz", "/metrics"} {
+		for _, path := range []string{"/health", "/healthz", "/readyz", "/metrics"} {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			req.RemoteAddr = "192.0.2.40:1000"
 			rr := httptest.NewRecorder()

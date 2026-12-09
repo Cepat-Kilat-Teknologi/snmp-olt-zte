@@ -18,7 +18,6 @@ import (
 var skipLogPaths = map[string]struct{}{
 	"/health":  {},
 	"/healthz": {},
-	"/ready":   {},
 	"/readyz":  {},
 	"/metrics": {},
 }

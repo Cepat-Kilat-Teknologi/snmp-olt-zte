@@ -388,7 +388,7 @@ func LoadConfig() (*Config, error) {
 	// fetched live from the OLT registry (REGISTRY_URL) — the canonical inventory.
 	// Precedence: OLTS > OLTS_FILE > REGISTRY_URL > legacy SNMP_*. A
 	// configured-but-failing REGISTRY_URL is still fail-fast (no silent wrong
-	// config — snmp builds its SNMP pools once at startup with no live refresher),
+	// config; the startup list is fetched once and the runtime poller refreshes it),
 	// but the fetch now retries with backoff for REGISTRY_STARTUP_TIMEOUT so a
 	// cold-start race (snmp booting before the OLT registry is Ready) self-resolves
 	// in-process instead of crash-looping the pod.

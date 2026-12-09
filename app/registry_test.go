@@ -1127,3 +1127,26 @@ func TestOLTRegistry_Hosts(t *testing.T) {
 		t.Errorf("Hosts() after Close = %v, want empty", got)
 	}
 }
+
+func TestStaticOLTsConfigured(t *testing.T) {
+	tests := []struct {
+		name string
+		olts string
+		file string
+		want bool
+	}{
+		{"none", "", "", false},
+		{"whitespace only", "  ", " ", false},
+		{"inline list", "a=1", "", true},
+		{"file", "", "/etc/olts.json", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OLTS", tt.olts)
+			t.Setenv("OLTS_FILE", tt.file)
+			if got := staticOLTsConfigured(); got != tt.want {
+				t.Fatalf("staticOLTsConfigured() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

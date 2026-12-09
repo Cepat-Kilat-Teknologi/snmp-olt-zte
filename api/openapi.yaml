@@ -22,7 +22,7 @@ info:
     API contract version is `v1` (endpoint prefix `/api/v1`). The binary
     version and contract version are exposed via `X-App-Version` and
     `X-API-Version` response headers on every request.
-  version: 3.2.0
+  version: 3.5.0
   contact:
     name: API Support
   license:
@@ -272,6 +272,95 @@ paths:
               example:
                 message: SNMP connection test failed
 
+  /api/v1/webhook/test:
+    post:
+      summary: Send a test webhook notification
+      description: Sends a test event through the current webhook configuration (used by a settings UI). Returns 400 when the webhook is disabled or has no URL.
+      operationId: testWebhook
+      tags:
+        - Diagnostics
+      responses:
+        "200":
+          description: Test notification delivered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnmpTestError"
+              example:
+                message: test notification sent
+        "400":
+          description: Webhook disabled, no URL, or invalid JSON body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnmpTestError"
+              example:
+                message: webhook is disabled or has no URL
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "502":
+          description: Webhook delivery failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnmpTestError"
+              example:
+                message: webhook delivery failed
+
+  /api/v1/webhook/notify:
+    post:
+      summary: Send a custom webhook notification
+      description: Sends a custom event through the current webhook configuration. Best effort; a disabled webhook returns 200 and skips delivery.
+      operationId: notifyWebhook
+      tags:
+        - Diagnostics
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: Event title. Defaults to `Notification`.
+                description:
+                  type: string
+                status:
+                  type: string
+                  description: Event status. Defaults to `alert`.
+      responses:
+        "200":
+          description: Notification sent, or skipped because the webhook is disabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnmpTestError"
+              example:
+                message: notification sent
+        "400":
+          description: Invalid JSON body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnmpTestError"
+              example:
+                message: invalid JSON body
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "502":
+          description: Webhook delivery failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnmpTestError"
+              example:
+                message: webhook delivery failed
+
   /api/v1/board/{board_id}/pon/{pon_id}:
     get:
       summary: Get all ONUs for a board/PON combination
@@ -380,6 +469,33 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/board/{board_id}/pon/{pon_id}/onu/{onu_id}/cache/clear:
+    delete:
+      summary: Clear cache for a single ONU
+      description: Removes the cached detail of one ONU. The next request fetches fresh data from SNMP.
+      operationId: clearCacheByOnu
+      tags:
+        - Cache
+      parameters:
+        - $ref: "#/components/parameters/BoardId"
+        - $ref: "#/components/parameters/PonId"
+        - $ref: "#/components/parameters/OnuId"
+      responses:
+        "200":
+          description: Cache cleared successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -681,6 +797,36 @@ paths:
                     properties:
                       data:
                         $ref: "#/components/schemas/ONUCustomerInfo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/olt/{olt_id}/board/{board_id}/pon/{pon_id}/onu/{onu_id}/cache/clear:
+    delete:
+      summary: Clear cache for a single ONU on a specific OLT
+      description: Removes the cached detail of one ONU on the given OLT. The next request fetches fresh data from SNMP.
+      operationId: clearCacheByOltOnu
+      tags:
+        - Cache
+      parameters:
+        - $ref: "#/components/parameters/OltId"
+        - $ref: "#/components/parameters/BoardId"
+        - $ref: "#/components/parameters/PonId"
+        - $ref: "#/components/parameters/OnuId"
+      responses:
+        "200":
+          description: Cache cleared successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1114,6 +1260,7 @@ components:
             - REDIS_ERROR
             - CONFIG_ERROR
             - INTERNAL_ERROR
+            - SERVICE_UNAVAILABLE
           example: VALIDATION_ERROR
         data:
           description: |

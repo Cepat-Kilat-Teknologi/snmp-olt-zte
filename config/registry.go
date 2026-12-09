@@ -12,9 +12,8 @@ import (
 // for the OLT registry to become reachable at startup. During a cold cluster start
 // the snmp service frequently boots before the OLT registry is Ready; without a
 // retry it would crash (CrashLoopBackOff inflates restart counts and looks like an
-// outage). We do NOT fall back to static config on failure — snmp-olt-zte builds
-// per-OLT SNMP pools once at startup with no runtime registry refresher, so a
-// silent fallback would pin the process to wrong config. Instead we retry within
+// outage). We do NOT fall back to static config on failure: a silent fallback
+// would pin the process to wrong config until the next poll. Instead we retry within
 // this window and, only if it is exhausted, fail loudly. Override with
 // REGISTRY_STARTUP_TIMEOUT (Go duration, e.g. "90s"); set "0" to disable retry.
 const defaultRegistryStartupTimeout = 60 * time.Second

@@ -225,7 +225,7 @@ func TestLogger_BytesInOut(t *testing.T) {
 }
 
 func TestLogger_SkipsHealthEndpoints(t *testing.T) {
-	skipPaths := []string{"/health", "/healthz", "/ready", "/readyz", "/metrics"}
+	skipPaths := []string{"/health", "/healthz", "/readyz", "/metrics"}
 
 	for _, path := range skipPaths {
 		t.Run(path, func(t *testing.T) {

@@ -77,7 +77,7 @@ func TestMiddleware_DefaultStatusWhenHandlerDoesNotWriteHeader(t *testing.T) {
 }
 
 func TestMiddleware_SkipPaths(t *testing.T) {
-	skipped := []string{"/health", "/healthz", "/ready", "/readyz", "/metrics", "/"}
+	skipped := []string{"/health", "/healthz", "/readyz", "/metrics", "/"}
 
 	mw := Middleware()
 	called := 0

@@ -322,13 +322,13 @@ export function healthCheck() {
     },
   });
 
-  // Multi-OLT: every configured OLT must surface its own probe keyed snmp_<id>.
+  // Multi-OLT: the optional snmp_olts probe covers every configured OLT.
   if (OLT_TARGETS.length > 0) {
     check(readyz, {
-      'readyz: per-OLT snmp probes present': (r) => {
+      'readyz: snmp_olts probe present': (r) => {
         try {
           const deps = JSON.parse(r.body).dependencies || {};
-          return OLT_TARGETS.every((t) => deps[`snmp_${t.id}`] !== undefined);
+          return deps.snmp_olts !== undefined;
         } catch {
           return false;
         }
