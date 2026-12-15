@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Helm chart 3.2.7 adds an icon, home and source links, keywords and a maintainer
   to `Chart.yaml`. The app version stays 3.5.3.
+- README, Docker Compose and Kustomize examples pin image 3.5.3 (they still
+  said 3.5.0).
 
 ## [3.5.3] - 2026-12-15
 
