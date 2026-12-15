@@ -3,7 +3,7 @@ package trap
 import (
 	"encoding/json"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/model"
 )
 
 // GenericFormatter sends the raw TrapEvent JSON without transformation.

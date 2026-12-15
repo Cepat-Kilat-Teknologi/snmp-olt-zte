@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/middleware"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/usecase"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/middleware"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/usecase"
 	"github.com/go-chi/chi/v5"
 )
 

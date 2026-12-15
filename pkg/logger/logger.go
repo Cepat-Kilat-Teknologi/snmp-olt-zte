@@ -9,7 +9,7 @@
 //
 // This package is the project-wide replacement for zerolog. Import it as:
 //
-//	import "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
+//	import "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
 //
 // Then call logger.Info / logger.Error / logger.WithRequestID etc.
 package logger
@@ -19,7 +19,7 @@ import (
 	stdlog "log"
 	"sync"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/reqctx"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )

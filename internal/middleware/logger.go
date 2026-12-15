@@ -6,9 +6,9 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/utils"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/sentry"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/sentry"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"go.uber.org/zap"
 )

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/trap"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/trap"
 )
 
 func TestWebhookSource(t *testing.T) {

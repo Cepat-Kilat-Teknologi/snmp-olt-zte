@@ -6,9 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/handler"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/reqctx"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/handler"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
 )
 
 // okUsecase wraps the base mock but returns a non-empty ONU list so authorized

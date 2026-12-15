@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.3] - 2026-12-15
+
+### Changed
+
+- Module path is now `github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3`. Without
+  the `/v3` suffix the Go proxy ignored every v3 tag, so `go get` and pkg.go.dev
+  only saw v1.0.0. The app itself is unchanged; only code that imports its
+  packages needs the new import path.
+- Helm chart 3.2.6 with `appVersion` 3.5.3.
+- The Helm repository index no longer lists the retired `snmp-olt-zte-c320`
+  chart. Its old release tarballs are still downloadable.
+
 ## [3.5.2] - 2026-12-15
 
 ### Security
@@ -642,7 +654,8 @@ No endpoint URLs changed. Only the JSON envelope of responses changed. Health en
 - Docker support
 - Air hot reload for development
 
-[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.2...HEAD
+[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.3...HEAD
+[3.5.3]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.2...v3.5.3
 [3.5.2]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.1...v3.5.2
 [3.5.1]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.4.0...v3.5.0

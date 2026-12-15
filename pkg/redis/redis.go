@@ -4,8 +4,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/config"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/utils"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
 	"github.com/redis/go-redis/v9"
 )
 

@@ -1,4 +1,4 @@
-MODULE  := github.com/Cepat-Kilat-Teknologi/snmp-olt-zte
+MODULE  := github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3
 APP     := snmp-olt-zte
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/model"
 )
 
 type telegramPayload struct {

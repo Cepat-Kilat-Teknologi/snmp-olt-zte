@@ -6,11 +6,11 @@ import (
 	"strconv"
 	_ "time/tzdata" // embed the IANA tz database so time.LoadLocation works in the distroless image (no OS tzdata)
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/app"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/buildinfo"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/sentry"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/tracing"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/app"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/buildinfo"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/sentry"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/tracing"
 	"github.com/joho/godotenv"
 	"go.uber.org/zap"
 )

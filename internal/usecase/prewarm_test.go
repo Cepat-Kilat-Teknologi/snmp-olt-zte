@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/config"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
 	"github.com/gosnmp/gosnmp"
 )
 

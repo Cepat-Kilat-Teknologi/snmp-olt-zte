@@ -3,7 +3,7 @@ package utils
 import (
 	"context"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/reqctx"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
 )
 
 // RequestIDKey is re-exported from the reqctx package for callers that have

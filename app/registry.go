@@ -9,12 +9,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/config"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/handler"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/repository"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/usecase"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/snmp"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/handler"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/repository"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/usecase"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/snmp"
 	"go.uber.org/zap"
 )
 

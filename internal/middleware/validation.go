@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strconv"
 
-	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/errors"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/utils"
+	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/errors"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
 	"github.com/go-chi/chi/v5"
 )
 
