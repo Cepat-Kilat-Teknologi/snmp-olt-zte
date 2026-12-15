@@ -2,8 +2,21 @@ apiVersion: v2
 name: snmp-olt-zte
 description: Monitoring ZTE C320 & C300 OLTs via SNMP — multi-OLT REST API with Redis caching
 type: application
-version: 3.2.6
+version: 3.2.7
 appVersion: "3.5.3"
+icon: https://raw.githubusercontent.com/Cepat-Kilat-Teknologi/snmp-olt-zte/main/docs/assets/icon.png
+home: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte
+sources:
+  - https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte
+keywords:
+  - zte
+  - olt
+  - gpon
+  - snmp
+  - monitoring
+maintainers:
+  - name: sumitroajiprabowo
+    url: https://github.com/sumitroajiprabowo
 
 dependencies:
   - name: redis
