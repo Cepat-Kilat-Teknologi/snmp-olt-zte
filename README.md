@@ -12,7 +12,7 @@
 [![ci](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/ci.yml/badge.svg)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/security/code-scanning)
 [![Gitleaks](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/gitleaks.yml/badge.svg)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/gitleaks.yml)
-[![Go Report Card](https://goreportcard.com/badge/github.com/Cepat-Kilat-Teknologi/snmp-olt-zte)](https://goreportcard.com/report/github.com/Cepat-Kilat-Teknologi/snmp-olt-zte)
+[![Go Reference](https://pkg.go.dev/badge/github.com/Cepat-Kilat-Teknologi/snmp-olt-zte.svg)](https://pkg.go.dev/github.com/Cepat-Kilat-Teknologi/snmp-olt-zte)
 [![codecov](https://codecov.io/gh/Cepat-Kilat-Teknologi/snmp-olt-zte/graph/badge.svg?token=NB3N7GMUX3)](https://codecov.io/gh/Cepat-Kilat-Teknologi/snmp-olt-zte)
 
 [![Release](https://img.shields.io/github/v/release/Cepat-Kilat-Teknologi/snmp-olt-zte)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/releases/latest)
