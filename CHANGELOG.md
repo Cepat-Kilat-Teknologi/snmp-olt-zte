@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.2] - 2026-12-15
+
+### Security
+
+- `golang.org/x/net` v0.64.0, which fixes GO-2026-7052. This was also failing the
+  `vuln` CI job.
+- The Docker image builds the binaries with Go 1.27.5 (`golang:1.27.5-alpine`).
+
+### Changed
+
+- `github.com/getsentry/sentry-go` 0.50.1.
+- Helm chart 3.2.5: `appVersion` is 3.5.2, so a default install pulls this image
+  (it was still 3.5.0).
+
+### Documentation
+
+- README: project logo and the terminal demo at the top, a Related projects
+  section, and a Go Reference badge in place of the retired Go Report Card badge.
+- `docs/README.id.md`: short guide in Bahasa Indonesia.
+- Issue chooser links to Discussions Q&A for questions and setup help.
+
 ## [3.5.1] - 2026-12-09
 
 ### Changed
@@ -621,7 +642,8 @@ No endpoint URLs changed. Only the JSON envelope of responses changed. Health en
 - Docker support
 - Air hot reload for development
 
-[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.1...HEAD
+[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.2...HEAD
+[3.5.2]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.1...v3.5.2
 [3.5.1]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.3.3...v3.4.0
