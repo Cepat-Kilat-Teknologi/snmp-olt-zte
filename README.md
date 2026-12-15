@@ -17,11 +17,11 @@
 [![OpenAPI 3.1](https://img.shields.io/badge/OpenAPI-3.1-6ba539?logo=openapiinitiative&logoColor=white)](api/openapi.yaml)
 [![License: MIT](https://img.shields.io/github/license/Cepat-Kilat-Teknologi/snmp-olt-zte)](LICENSE)
 
-<img src="docs/assets/architecture.gif" alt="Request and trap flow animation" width="860">
+<img src="docs/assets/demo.gif" alt="Terminal session calling the API" width="860">
 
-<sub>Request and trap flow (illustration)</sub>
+<sub>Sample session; responses are example data</sub>
 
-[What it does](#what-it-does) · [Quick Start](#getting-started) · [API](#api-endpoints) · [Helm](#helm-repository) · [OpenAPI](api/openapi.yaml) · [Changelog](CHANGELOG.md)
+[What it does](#what-it-does) · [Quick Start](#getting-started) · [API](#api-endpoints) · [Helm](#helm-repository) · [OpenAPI](api/openapi.yaml) · [Changelog](CHANGELOG.md) · [Bahasa Indonesia](docs/README.id.md)
 
 </div>
 
@@ -250,14 +250,6 @@ ghcr.io/cepat-kilat-teknologi/snmp-olt-zte:3.5.0
 ```
 
 ## API Endpoints
-
-<div align="center">
-
-<img src="docs/assets/demo.gif" alt="Terminal session calling the API" width="860">
-
-<sub>Sample session; responses are example data</sub>
-
-</div>
 
 ### Health, Readiness and Build Info
 No authentication needed.
@@ -585,6 +577,14 @@ helm install olt-monitor snmp-olt/snmp-olt-zte \
 
 ## Architecture
 
+<div align="center">
+
+<img src="docs/assets/architecture.gif" alt="Request and trap flow animation" width="860">
+
+<sub>Request and trap flow (illustration)</sub>
+
+</div>
+
 ```
 cmd/api/          Entry point (loads .env, starts server)
 app/              HTTP server setup, routing, middleware chain
@@ -684,6 +684,15 @@ When the server runs with per-tenant `API_USERS`, give the load test keys that
 can reach the OLTs: either an admin key via `-e API_KEY=<adminKey>` (sees all),
 or per-tenant keys via `-e OLT_KEYS='{"c320":"keyA","c300a":"keyB"}'` (each OLT
 request is sent with its owner's key).
+
+## Related projects
+
+Other open source tools from Cepat Kilat Teknologi for ISP operations:
+
+- [go-routeros](https://github.com/Cepat-Kilat-Teknologi/go-routeros): Go client for MikroTik RouterOS (REST API and API protocol)
+- [genieacs-relay](https://github.com/Cepat-Kilat-Teknologi/genieacs-relay): TR-069/CWMP relay adapter for GenieACS
+- [genieacs-stack](https://github.com/Cepat-Kilat-Teknologi/genieacs-stack): GenieACS auto configuration server, ready to deploy
+- [freeradius-stack](https://github.com/Cepat-Kilat-Teknologi/freeradius-stack): FreeRADIUS with a MySQL/MariaDB backend
 
 ## License
 [MIT License](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/blob/main/LICENSE)
