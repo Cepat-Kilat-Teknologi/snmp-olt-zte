@@ -6,7 +6,7 @@ ARG APP_COMMIT=none
 ARG APP_BUILD_TIME=unknown
 
 # Development stage with hot reload
-FROM golang:1.26.12-alpine@sha256:e48d0fb2a2d1aa6959b08cc4424ac6ec0f166af3812b6beec13b56dfc401c674 AS dev
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS dev
 
 # Install air for hot reload
 RUN go install github.com/air-verse/air@latest
