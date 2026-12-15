@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/metrics"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/metrics"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"

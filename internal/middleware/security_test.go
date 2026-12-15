@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/reqctx"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
 )
 
 func TestSecurityHeaders(t *testing.T) {

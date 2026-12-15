@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/handler"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/health"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/reqctx"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/handler"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/health"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
 )
 
 // mockOnuUsecase for testing routes

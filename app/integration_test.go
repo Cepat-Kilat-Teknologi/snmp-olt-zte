@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/handler"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/handler"
 	"github.com/alicebob/miniredis/v2"
 )
 

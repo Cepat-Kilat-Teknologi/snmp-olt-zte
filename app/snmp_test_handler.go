@@ -9,11 +9,11 @@ import (
 	"net/netip"
 	"strings"
 
-	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/errors"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/reqctx"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/utils"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/snmp"
+	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/errors"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/snmp"
 	"go.uber.org/zap"
 )
 

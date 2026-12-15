@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/config"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/handler"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/reqctx"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/utils"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/handler"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )

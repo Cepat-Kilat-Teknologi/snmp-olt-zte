@@ -10,9 +10,9 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/model"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/metrics"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/metrics"
 	"go.uber.org/zap"
 )
 

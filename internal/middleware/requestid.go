@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/utils"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
 	"github.com/rs/xid"
 )
 

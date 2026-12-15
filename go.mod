@@ -1,4 +1,4 @@
-module github.com/Cepat-Kilat-Teknologi/snmp-olt-zte
+module github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3
 
 go 1.26.12
 

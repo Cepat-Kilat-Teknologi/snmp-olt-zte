@@ -9,7 +9,7 @@ Exposes ONU status, optical power, uptime, and serial numbers through a
 REST API backed by a Redis cache and an SNMP connection pool. Provisioning clients
 can also use it for pre-write ONU existence checks.
 
-- **Module path:** `github.com/Cepat-Kilat-Teknologi/snmp-olt-zte`
+- **Module path:** `github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3`
 - **Go version:** 1.26
 - **Entrypoint:** `cmd/api/main.go` → `app.New().Start(ctx)`
 - **HTTP framework:** chi v5. See the Framework notes section below.

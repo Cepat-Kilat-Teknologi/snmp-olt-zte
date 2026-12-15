@@ -3,12 +3,12 @@ package handler
 import (
 	"net/http"
 
-	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/errors"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/middleware"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/usecase"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/internal/utils"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/logger"
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/pkg/pagination"
+	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/errors"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/middleware"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/usecase"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/pagination"
 	"go.uber.org/zap"
 )
 
