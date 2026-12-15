@@ -1,6 +1,11 @@
 <div align="center">
 
-# snmp-olt-zte
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <img src="docs/assets/logo.svg" alt="snmp-olt-zte" width="460">
+</picture>
+</h1>
 
 **REST API for monitoring ZTE C320 and C300 OLTs over SNMP**
 

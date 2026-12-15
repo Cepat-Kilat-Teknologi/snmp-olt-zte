@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <img src="assets/logo.svg" alt="snmp-olt-zte" width="360">
+</picture>
+
 # snmp-olt-zte (Bahasa Indonesia)
 
 REST API untuk memantau OLT ZTE C320 dan C300 lewat SNMP.
