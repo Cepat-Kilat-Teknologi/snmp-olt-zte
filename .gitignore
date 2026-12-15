@@ -90,6 +90,7 @@ AGENTS.md
 
 # Local artefacts — screenshots, tool output, coverage
 *.png
+!docs/assets/*.png
 graphify-out/
 .playwright-mcp/
 coverage*.out
