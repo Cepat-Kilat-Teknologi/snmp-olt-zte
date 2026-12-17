@@ -275,7 +275,7 @@ docker run -d -p 8081:8081 --name snmp-olt-zte \
 -e REDIS_POOL_TIMEOUT=30 -e SNMP_HOST=x.x.x.x \
 -e SNMP_PORT=161 -e SNMP_COMMUNITY=xxxx \
 -e API_KEY=change-me \
-ghcr.io/cepat-kilat-teknologi/snmp-olt-zte:3.5.3
+ghcr.io/cepat-kilat-teknologi/snmp-olt-zte:3.6.0
 ```
 
 ## API Endpoints

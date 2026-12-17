@@ -6,7 +6,7 @@
 
 services:
   app:
-    image: cepatkilatteknologi/snmp-olt-zte:3.5.3
+    image: cepatkilatteknologi/snmp-olt-zte:3.6.0
     container_name: snmp-olt-zte
     restart: unless-stopped
 

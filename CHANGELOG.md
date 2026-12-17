@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-17
+
 ### Added
 
 - **Pluggable multi-vendor OLT driver architecture** (`internal/driver/`, `internal/driver/nscrtv/`, `internal/usecase/driver_usecase.go`) implementing `OnuUseCaseInterface` with Redis caching, `singleflight`, and `GET /uplinks` support while leaving `internal/usecase/onu.go` untouched.
@@ -19,10 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Helm chart 3.2.7 adds an icon, home and source links, keywords and a maintainer
-  to `Chart.yaml`. The app version stays 3.5.3.
-- README, Docker Compose and Kustomize examples pin image 3.5.3 (they still
-  said 3.5.0).
+- Helm chart 3.3.0 with `appVersion` 3.6.0. It also adds an icon, home and
+  source links, keywords and a maintainer to `Chart.yaml`.
+- README, Docker Compose and Kustomize examples pin image 3.6.0.
 - **Dynamic per-OLT ONU ID validation**: `ValidateOnuIDParamWithMax` / `dynamicValidateOnuID` enforces per-OLT `MaxOnuPerPon` (`64` for EPON, `128` for GPON and HiOSO flat-LLID).
 - **Extended `POST /api/v1/test`**: probes `sysObjectID.0` and `sysDescr.0` alongside `sysUpTime.0` and returns `sysObjectID`, `sysDescr`, `detected_vendor`, and `vendor_supported`.
 
@@ -677,7 +678,8 @@ No endpoint URLs changed. Only the JSON envelope of responses changed. Health en
 - Docker support
 - Air hot reload for development
 
-[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.3...HEAD
+[Unreleased]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.6.0...HEAD
+[3.6.0]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.3...v3.6.0
 [3.5.3]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.2...v3.5.3
 [3.5.2]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.1...v3.5.2
 [3.5.1]: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/compare/v3.5.0...v3.5.1
