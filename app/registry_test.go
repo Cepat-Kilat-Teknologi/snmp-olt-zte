@@ -11,6 +11,7 @@ import (
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/handler"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/repository"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
 	"github.com/gosnmp/gosnmp"
 )
@@ -109,8 +110,8 @@ func TestOLTRegistry_GetDefault(t *testing.T) {
 	t.Run("fallback when default missing", func(t *testing.T) {
 		reg := testRegistry("missing", e1, e2)
 		got, ok := reg.GetDefault()
-		if !ok || got == nil {
-			t.Fatal("should fall back to any entry when default is missing")
+		if !ok || got != e2 {
+			t.Fatal("should fall back to the lowest ID (c300) when default is missing")
 		}
 	})
 
@@ -270,27 +271,27 @@ func TestOLTRegistry_Reconcile_ConnectionChangeTriggersRebuild(t *testing.T) {
 	}
 }
 
-func TestOLTRegistry_Reconcile_UpdateFailureKeepsEntryRemoved(t *testing.T) {
+func TestOLTRegistry_Reconcile_UpdateFailureKeepsOldEntry(t *testing.T) {
 	oldRepo := &mockSnmpRepo{}
 	e := testOLTEntry("c320", "10.0.0.1", 1, map[int]int{1: 16})
 	e.Repo = oldRepo
 	reg := testRegistry("c320", e)
 
-	// Change community to "" — oltChangeKey differs (triggers update path) AND
-	// SetupSnmpConnectionWith rejects empty community, so addOLTLocked fails.
+	// An empty community changes oltChangeKey but SetupSnmpConnectionWith
+	// rejects it, so the rebuild fails. The healthy old stack must survive.
 	reg.Reconcile([]config.OLTRuntimeConfig{
 		{ID: "c320", Host: "10.0.0.1", Port: 161, Community: "", BoardPons: map[int]int{1: 16}},
 	})
 
-	if !oldRepo.closed {
-		t.Fatal("old repo should be closed on connection-param change")
+	if oldRepo.closed {
+		t.Fatal("old repo must stay open when the replacement fails to build")
 	}
-	// addOLTLocked failed → entry should NOT exist.
-	if _, ok := reg.Get("c320"); ok {
-		t.Fatal("c320 should NOT be re-added when addOLTLocked fails")
+	got, ok := reg.Get("c320")
+	if !ok {
+		t.Fatal("c320 must remain registered after a failed rebuild")
 	}
-	if reg.Len() != 0 {
-		t.Fatalf("expected empty registry after failed update, got %d entries", reg.Len())
+	if got.Repo != oldRepo {
+		t.Fatal("entry must still point at the old repo")
 	}
 }
 
@@ -333,6 +334,14 @@ func Test_oltChangeKey(t *testing.T) {
 		modified.Community = "private"
 		if oltChangeKey(base) == oltChangeKey(modified) {
 			t.Fatal("different community should produce different key")
+		}
+	})
+
+	t.Run("different max concurrent different key", func(t *testing.T) {
+		modified := base
+		modified.MaxConcurrent = 9
+		if oltChangeKey(base) == oltChangeKey(modified) {
+			t.Fatal("different MaxConcurrent should produce different key")
 		}
 	})
 
@@ -1149,4 +1158,82 @@ func TestStaticOLTsConfigured(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOLTRegistry_Reconcile_AutoDetectedOLTNotRebuilt(t *testing.T) {
+	orig := detectVendorLive
+	defer func() { detectVendorLive = orig }()
+	calls := 0
+	detectVendorLive = func(context.Context, repository.SnmpRepositoryInterface) (string, string, string, error) {
+		calls++
+		return config.VendorHSGQEPON, config.MIBProfileNSCRTV, ".1.3.6.1.4.1.17409", nil
+	}
+
+	reg := &OLTRegistry{
+		entries:    map[string]*OLTEntry{},
+		defaultOLT: "auto-olt",
+		cfg:        &config.Config{},
+	}
+	olts := []config.OLTRuntimeConfig{{
+		ID: "auto-olt", Vendor: config.VendorAuto, Host: "127.0.0.1", Port: 16100,
+		Community: "public", BoardPons: map[int]int{1: 4}, MaxConcurrent: 2,
+	}}
+
+	reg.Reconcile(olts)
+	first, ok := reg.Get("auto-olt")
+	if !ok {
+		t.Fatal("auto-olt not registered")
+	}
+	reg.Reconcile(olts)
+	second, _ := reg.Get("auto-olt")
+
+	if first.Repo != second.Repo {
+		t.Fatal("identical auto OLT config must not rebuild the entry")
+	}
+	if calls != 1 {
+		t.Fatalf("detection ran %d times, want 1", calls)
+	}
+	t.Cleanup(func() { reg.Reconcile(nil) })
+}
+
+func TestOLTRegistry_Reconcile_DetectionDoesNotBlockReaders(t *testing.T) {
+	orig := detectVendorLive
+	defer func() { detectVendorLive = orig }()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	detectVendorLive = func(context.Context, repository.SnmpRepositoryInterface) (string, string, string, error) {
+		close(entered)
+		<-release
+		return config.VendorHSGQEPON, config.MIBProfileNSCRTV, ".1.3.6.1.4.1.17409", nil
+	}
+
+	reg := &OLTRegistry{
+		entries:    map[string]*OLTEntry{},
+		defaultOLT: "auto-olt",
+		cfg:        &config.Config{},
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reg.Reconcile([]config.OLTRuntimeConfig{{
+			ID: "auto-olt", Vendor: config.VendorAuto, Host: "127.0.0.1", Port: 16101,
+			Community: "public", BoardPons: map[int]int{1: 4}, MaxConcurrent: 2,
+		}})
+	}()
+	<-entered
+
+	readDone := make(chan struct{})
+	go func() {
+		reg.Len()
+		close(readDone)
+	}()
+	select {
+	case <-readDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("registry readers blocked while vendor detection is in flight")
+	}
+
+	close(release)
+	<-done
+	t.Cleanup(func() { reg.Reconcile(nil) })
 }

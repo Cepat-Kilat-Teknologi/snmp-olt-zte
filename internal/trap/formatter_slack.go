@@ -51,7 +51,7 @@ func (f *SlackFormatter) Format(event model.TrapEvent) ([]byte, error) {
 	if event.OnuType != "" {
 		detailFields = append(detailFields, slackText{Type: "mrkdwn", Text: fmt.Sprintf("*ONU Type:*\n%s", event.OnuType)})
 	}
-	if event.RXPower != "" {
+	if hasDisplayValue(event.RXPower) {
 		detailFields = append(detailFields, slackText{Type: "mrkdwn", Text: fmt.Sprintf("*RX Power:*\n%s dBm", event.RXPower)})
 	}
 
@@ -66,7 +66,7 @@ func (f *SlackFormatter) Format(event model.TrapEvent) ([]byte, error) {
 		},
 	}
 
-	if event.Description != "" {
+	if hasDisplayValue(event.Description) {
 		blocks = append(blocks, slackBlock{
 			Type: "section",
 			Text: &slackText{Type: "mrkdwn", Text: fmt.Sprintf("*Address:* %s", event.Description)},
@@ -112,7 +112,7 @@ func (f *SlackFormatter) FormatBatch(sev Severity, events []model.TrapEvent) ([]
 		body += fmt.Sprintf("*Address* : %s\n", fieldOrDash(e.Description))
 		body += fmt.Sprintf("*Event* : %s\n", e.EventType)
 		body += fmt.Sprintf("*Board/PON/ONU* : %d/%d/%d\n", e.Board, e.PON, e.OnuID)
-		if e.RXPower != "" {
+		if hasDisplayValue(e.RXPower) {
 			body += fmt.Sprintf("*RX Power* : %s dBm\n", e.RXPower)
 		}
 		body += fmt.Sprintf("*Last Online* : %s\n", formatLastOnline(e))

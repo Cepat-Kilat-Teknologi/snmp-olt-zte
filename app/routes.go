@@ -312,6 +312,13 @@ func dynamicValidateBoardPon(next http.Handler) http.Handler {
 	})
 }
 
+func dynamicValidateOnuID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entry := OLTEntryFromContext(r.Context())
+		middleware.ValidateOnuIDParamWithMax(entry.MaxOnuPerPon)(next).ServeHTTP(w, r)
+	})
+}
+
 // dynamicHandler wraps an OnuHandler method expression, resolving the handler
 // from the OLTEntry stored in context by resolveOLT / resolveDefaultOLT.
 // Usage: dynamicHandler((*handler.OnuHandler).GetByBoardIDAndPonID)
@@ -340,7 +347,7 @@ func mountDynamicONURoutes(router chi.Router) {
 			r.Post("/onu_id/update", dynamicHandler((*handler.OnuHandler).UpdateEmptyOnuID))
 
 			r.Route("/onu/{onu_id}", func(r chi.Router) {
-				r.Use(middleware.ValidateOnuIDParam)
+				r.Use(dynamicValidateOnuID)
 				r.Get("/", dynamicHandler((*handler.OnuHandler).GetByBoardIDPonIDAndOnuID))
 				r.Delete("/cache/clear", dynamicHandler((*handler.OnuHandler).InvalidateOnuCache))
 			})

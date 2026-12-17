@@ -31,19 +31,121 @@ func resolveOLTSJSON(oltsInline, oltsFile string) (string, error) {
 	return string(data), nil
 }
 
+// Supported OLT vendor identifiers, MIB profiles, and per-vendor defaults.
+const (
+	VendorZTE       = "zte"
+	VendorHSGQEPON  = "hsgq_epon"
+	VendorHSGQGPON  = "hsgq_gpon"
+	VendorHiOSO     = "hioso"
+	VendorCDataEPON = "cdata_epon"
+	VendorCDataGPON = "cdata_gpon"
+	VendorZTEC600   = "zte_c600"
+	VendorZTEEPON   = "zte_epon"
+	VendorAuto      = "auto"
+
+	MIBProfileAuto   = "auto"
+	MIBProfileHSGQ   = "50224"
+	MIBProfileNSCRTV = "17409"
+
+	// MaxOnuPerPonLimit is the largest ONU ID the 8-bit SNMP index encodings can carry.
+	MaxOnuPerPonLimit = 255
+
+	DefaultZTEMaxOnuPerPon       = 128
+	DefaultZTEC600MaxOnuPerPon   = 128
+	DefaultZTEEPONMaxOnuPerPon   = 64
+	DefaultHSGQMaxOnuPerPon      = 64
+	DefaultHSGQGPONMaxOnuPerPon  = 128
+	DefaultHiOSOMaxOnuPerPon     = 64
+	DefaultCDataEPONMaxOnuPerPon = 64
+	DefaultCDataGPONMaxOnuPerPon = 128
+	DefaultHSGQRxScale           = 100.0
+	DefaultCDataRxScale          = 100.0
+)
+
+// NormalizeVendor normalizes a configured vendor string. Empty input defaults
+// to VendorZTE for 100% backward compatibility with existing ZTE deployments.
+func NormalizeVendor(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", VendorZTE:
+		return VendorZTE, nil
+	case "hsgq", VendorHSGQEPON, "hsgq-epon":
+		return VendorHSGQEPON, nil
+	case VendorHSGQGPON, "hsgq-gpon":
+		return VendorHSGQGPON, nil
+	case VendorHiOSO, "hioso_epon", "hioso-epon",
+		"hisfocus", "hisfocus_epon", "hisfocus-epon",
+		"joelink", "joelink_epon", "joelink-epon":
+		return VendorHiOSO, nil
+	case "cdata", VendorCDataEPON, "cdata-epon":
+		return VendorCDataEPON, nil
+	case VendorCDataGPON, "cdata-gpon":
+		return VendorCDataGPON, nil
+	case VendorZTEC600, "c600", "c620", "zte-c600", "zte_c620", "zte-c620", "zte_titan":
+		return VendorZTEC600, nil
+	case VendorZTEEPON, "zte-epon":
+		return VendorZTEEPON, nil
+	case VendorAuto:
+		return VendorAuto, nil
+	default:
+		return "", fmt.Errorf("unsupported vendor %q (allowed: zte, zte_c600, zte_epon, hsgq_epon, hsgq_gpon, hioso, cdata_epon, cdata_gpon, auto)", raw)
+	}
+}
+
+// ParseEnabledVendors parses a comma-separated ENABLED_VENDORS list into a
+// lookup set. Empty input returns nil, meaning all registered vendors are allowed.
+func ParseEnabledVendors(raw string) map[string]bool {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	set := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		v := strings.ToLower(strings.TrimSpace(part))
+		if v == "" {
+			continue
+		}
+		switch v {
+		case "hsgq", "hsgq-epon":
+			v = VendorHSGQEPON
+		case "hsgq-gpon":
+			v = VendorHSGQGPON
+		case "hioso_epon", "hioso-epon",
+			"hisfocus", "hisfocus_epon", "hisfocus-epon",
+			"joelink", "joelink_epon", "joelink-epon":
+			v = VendorHiOSO
+		case "cdata", "cdata-epon":
+			v = VendorCDataEPON
+		case "cdata-gpon":
+			v = VendorCDataGPON
+		case "c600", "c620", "zte-c600", "zte_c620", "zte-c620", "zte_titan":
+			v = VendorZTEC600
+		case "zte-epon":
+			v = VendorZTEEPON
+		}
+		set[v] = true
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
 // OLTRuntimeConfig is one OLT in the multi-OLT registry: its identity, SNMP
-// connection parameters, and the GPON slot/PON topology (plus the resulting
-// per-OLT OID map). One instance can serve many of these — C320 and C300
-// side by side — because the OID encoding is identical and only the populated
-// slots (Boards) differ.
+// connection parameters, and the GPON/EPON slot/PON topology (plus the resulting
+// per-OLT OID map). One instance can serve many of these — ZTE C320/C300 and
+// HSGQ EPON side by side.
 type OLTRuntimeConfig struct {
 	ID            string
-	UserID        int // owner (tenant) id; 0 = unowned (admin-only when API_USERS is set)
+	UserID        int    // owner (tenant) id; 0 = unowned (admin-only when API_USERS is set)
+	Vendor        string // "zte" (default), "hsgq_epon", or "auto"
+	MIBProfile    string // "auto" (default for HSGQ), "50224", or "17409"
+	MaxOnuPerPon  int    // max ONU IDs per PON (128 for ZTE GPON, 64 for HSGQ EPON)
+	RxScale       float64
 	Host          string
 	Port          uint16
 	Community     string
 	MaxConcurrent int
-	Boards        []int       // sorted GPON slot list
+	Boards        []int       // sorted GPON/EPON slot list
 	BoardPons     map[int]int // per-slot PON count (GTGO=8, GTGH=16)
 	PonsPerBoard  int         // default PON count for bare slots
 	BoardPonMap   map[BoardPonKey]*BoardPonConfig
@@ -51,19 +153,39 @@ type OLTRuntimeConfig struct {
 	// OLTs reached over a lossy/high-latency link (e.g. the public internet)
 	// where large GetBulk responses get dropped. LAN OLTs leave it false (fast).
 	UseWalk bool
+
+	// Optional HTTP enrichment settings (e.g. HSGQ Web API /onu_allow_list) for
+	// fields not exposed by the OLT's SNMP MIB (last_online, last_offline,
+	// uptime, last_down_time_duration, offline_reason, description).
+	HTTPURL        string
+	HTTPUser       string
+	HTTPPass       string
+	HTTPKey        string
+	HTTPInsecure   bool
+	HTTPTimeoutSec int
 }
 
 // oltJSON is the wire shape of one entry in the OLTS env var (a JSON array).
 type oltJSON struct {
-	ID            string `json:"id"`
-	UserID        int    `json:"user_id"` // owner (tenant) id; 0/omitted = unowned
-	Host          string `json:"host"`
-	Port          int    `json:"port"`
-	Community     string `json:"community"`
-	MaxConcurrent int    `json:"maxConcurrent"`
-	Boards        string `json:"boards"` // CSV slots, optionally slot:pons, e.g. "3:16,5:8"
-	PonsPerBoard  int    `json:"ponsPerBoard"`
-	Walk          bool   `json:"walk"` // use GetNext walk (robust over slow/public links)
+	ID             string  `json:"id"`
+	UserID         int     `json:"user_id"` // owner (tenant) id; 0/omitted = unowned
+	Vendor         string  `json:"vendor"`
+	MIBProfile     string  `json:"mib_profile"`
+	MaxOnuPerPon   int     `json:"max_onu_per_pon"`
+	RxScale        float64 `json:"rx_scale"`
+	Host           string  `json:"host"`
+	Port           int     `json:"port"`
+	Community      string  `json:"community"`
+	MaxConcurrent  int     `json:"maxConcurrent"`
+	Boards         string  `json:"boards"` // CSV slots, optionally slot:pons, e.g. "3:16,5:8"
+	PonsPerBoard   int     `json:"ponsPerBoard"`
+	Walk           bool    `json:"walk"` // use GetNext walk (robust over slow/public links)
+	HTTPURL        string  `json:"http_url"`
+	HTTPUser       string  `json:"http_user"`
+	HTTPPass       string  `json:"http_pass"`
+	HTTPKey        string  `json:"http_key"`
+	HTTPInsecure   bool    `json:"http_insecure"`
+	HTTPTimeoutSec int     `json:"http_timeout_seconds"`
 }
 
 // oltIDPattern restricts OLT ids to URL-path-safe characters (they appear in
@@ -90,6 +212,12 @@ func BuildOLTRegistry(oltsJSON, defaultOLTEnv string, legacy OLTRuntimeConfig) (
 		if legacy.ID == "" {
 			legacy.ID = "default"
 		}
+		v, err := NormalizeVendor(legacy.Vendor)
+		if err != nil {
+			return nil, "", err
+		}
+		legacy.Vendor = v
+		applyVendorDefaults(&legacy)
 		olts = []OLTRuntimeConfig{legacy}
 	} else {
 		var entries []oltJSON
@@ -118,6 +246,9 @@ func BuildOLTRegistry(oltsJSON, defaultOLTEnv string, legacy OLTRuntimeConfig) (
 			return nil, "", fmt.Errorf("duplicate OLT id %q", o.ID)
 		}
 		seen[o.ID] = true
+		if o.MaxOnuPerPon > MaxOnuPerPonLimit {
+			return nil, "", fmt.Errorf("OLT %q: max_onu_per_pon %d exceeds %d", o.ID, o.MaxOnuPerPon, MaxOnuPerPonLimit)
+		}
 	}
 
 	defaultOLT := defaultOLTEnv
@@ -131,6 +262,57 @@ func BuildOLTRegistry(oltsJSON, defaultOLTEnv string, legacy OLTRuntimeConfig) (
 	return olts, defaultOLT, nil
 }
 
+// applyVendorDefaults fills sensible defaults for MaxOnuPerPon, RxScale, and
+// MIBProfile based on the normalized Vendor when omitted.
+func applyVendorDefaults(o *OLTRuntimeConfig) {
+	if o.Vendor == "" {
+		o.Vendor = VendorZTE
+	}
+	if o.MaxOnuPerPon <= 0 {
+		switch o.Vendor {
+		case VendorHSGQEPON:
+			o.MaxOnuPerPon = DefaultHSGQMaxOnuPerPon
+		case VendorHSGQGPON:
+			o.MaxOnuPerPon = DefaultHSGQGPONMaxOnuPerPon
+		case VendorHiOSO:
+			o.MaxOnuPerPon = DefaultHiOSOMaxOnuPerPon
+		case VendorCDataEPON:
+			o.MaxOnuPerPon = DefaultCDataEPONMaxOnuPerPon
+		case VendorCDataGPON:
+			o.MaxOnuPerPon = DefaultCDataGPONMaxOnuPerPon
+		case VendorZTEC600:
+			o.MaxOnuPerPon = DefaultZTEC600MaxOnuPerPon
+		case VendorZTEEPON:
+			o.MaxOnuPerPon = DefaultZTEEPONMaxOnuPerPon
+		case VendorAuto:
+			// Leave 0 so app/registry.go applies the detected vendor's default
+			// (64 for EPON, 128 for GPON) after live SNMP detection.
+		default:
+			o.MaxOnuPerPon = DefaultZTEMaxOnuPerPon
+		}
+	}
+	switch o.Vendor {
+	case VendorHSGQEPON:
+		if strings.TrimSpace(o.MIBProfile) == "" {
+			o.MIBProfile = MIBProfileAuto
+		}
+		if o.RxScale <= 0 {
+			o.RxScale = DefaultHSGQRxScale
+		}
+	case VendorHSGQGPON:
+		if strings.TrimSpace(o.MIBProfile) == "" {
+			o.MIBProfile = MIBProfileHSGQ
+		}
+		if o.RxScale <= 0 {
+			o.RxScale = DefaultHSGQRxScale
+		}
+	case VendorCDataEPON, VendorCDataGPON:
+		if o.RxScale <= 0 {
+			o.RxScale = DefaultCDataRxScale
+		}
+	}
+}
+
 // oltFromJSON validates and normalizes one OLTS entry, applying defaults and
 // generating its BoardPonMap.
 func oltFromJSON(e oltJSON, defaultMaxConcurrent int) (OLTRuntimeConfig, error) {
@@ -142,6 +324,10 @@ func oltFromJSON(e oltJSON, defaultMaxConcurrent int) (OLTRuntimeConfig, error) 
 	}
 	if e.Community == "" {
 		return OLTRuntimeConfig{}, fmt.Errorf("community is required (id=%s)", e.ID)
+	}
+	vendor, err := NormalizeVendor(e.Vendor)
+	if err != nil {
+		return OLTRuntimeConfig{}, fmt.Errorf("id=%s: %w", e.ID, err)
 	}
 
 	port := uint16(e.Port)
@@ -166,19 +352,31 @@ func oltFromJSON(e oltJSON, defaultMaxConcurrent int) (OLTRuntimeConfig, error) 
 		return OLTRuntimeConfig{}, fmt.Errorf("id=%s: %w", e.ID, err)
 	}
 
-	return OLTRuntimeConfig{
-		ID:            e.ID,
-		UserID:        e.UserID,
-		Host:          e.Host,
-		Port:          port,
-		Community:     e.Community,
-		MaxConcurrent: maxConc,
-		Boards:        boards,
-		BoardPons:     boardPons,
-		PonsPerBoard:  defaultPons,
-		BoardPonMap:   bpMap,
-		UseWalk:       e.Walk,
-	}, nil
+	out := OLTRuntimeConfig{
+		ID:             e.ID,
+		UserID:         e.UserID,
+		Vendor:         vendor,
+		MIBProfile:     strings.TrimSpace(e.MIBProfile),
+		MaxOnuPerPon:   e.MaxOnuPerPon,
+		RxScale:        e.RxScale,
+		Host:           e.Host,
+		Port:           port,
+		Community:      e.Community,
+		MaxConcurrent:  maxConc,
+		Boards:         boards,
+		BoardPons:      boardPons,
+		PonsPerBoard:   defaultPons,
+		BoardPonMap:    bpMap,
+		UseWalk:        e.Walk,
+		HTTPURL:        strings.TrimSpace(e.HTTPURL),
+		HTTPUser:       strings.TrimSpace(e.HTTPUser),
+		HTTPPass:       e.HTTPPass,
+		HTTPKey:        strings.TrimSpace(e.HTTPKey),
+		HTTPInsecure:   e.HTTPInsecure,
+		HTTPTimeoutSec: e.HTTPTimeoutSec,
+	}
+	applyVendorDefaults(&out)
+	return out, nil
 }
 
 // ForOLT returns a *Config view scoped to a single OLT: the shared sub-configs

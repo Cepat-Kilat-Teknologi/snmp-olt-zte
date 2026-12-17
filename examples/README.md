@@ -1,6 +1,6 @@
 # Deployment Examples
 
-Example deployment configurations for the SNMP OLT ZTE C320/C300 monitoring service.
+Example deployment configurations for the `snmp-olt-zte` multi-vendor OLT monitoring service (ZTE, HSGQ, HiOSO/HISFOCUS/Joelink, and C-Data; see [`docs/MULTI_VENDOR_OLT.md`](../docs/MULTI_VENDOR_OLT.md)).
 
 ## Options
 

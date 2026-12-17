@@ -33,6 +33,9 @@ type Config struct { // Define the main configuration struct named Config
 	// SNMPTestAllowedCIDRs is SNMP_TEST_ALLOWED_CIDRS: optional comma-separated
 	// CIDRs restricting targets accepted by POST /api/v1/test.
 	SNMPTestAllowedCIDRs []netip.Prefix `mapstructure:"-"`
+	// EnabledVendors is ENABLED_VENDORS: optional comma-separated list of
+	// allowed vendor names (e.g. "zte,hsgq_epon"). Empty = all registered vendors allowed.
+	EnabledVendors map[string]bool `mapstructure:"-"`
 }
 
 // SnmpConfig contains configuration parameters for SNMP connection
@@ -374,16 +377,27 @@ func LoadConfig() (*Config, error) {
 	// synthesized from the legacy SNMP_* / OLT_BOARDS values above.
 	// ===================================================================
 	legacy := OLTRuntimeConfig{
-		ID:            getEnv("DEFAULT_OLT", "default"),
-		Host:          cfg.SnmpCfg.IP,
-		Port:          cfg.SnmpCfg.Port,
-		Community:     cfg.SnmpCfg.Community,
-		MaxConcurrent: cfg.SnmpCfg.MaxConcurrent,
-		Boards:        cfg.Boards,
-		BoardPons:     cfg.BoardPons,
-		PonsPerBoard:  cfg.PonsPerBoard,
-		BoardPonMap:   cfg.BoardPonMap,
+		ID:             getEnv("DEFAULT_OLT", "default"),
+		Vendor:         getEnv("OLT_VENDOR", VendorZTE),
+		MIBProfile:     getEnv("OLT_MIB_PROFILE", ""),
+		MaxOnuPerPon:   getEnvAsInt("OLT_MAX_ONU_PER_PON", 0),
+		RxScale:        getEnvAsFloat64("OLT_RX_SCALE", 0),
+		Host:           cfg.SnmpCfg.IP,
+		Port:           cfg.SnmpCfg.Port,
+		Community:      cfg.SnmpCfg.Community,
+		MaxConcurrent:  cfg.SnmpCfg.MaxConcurrent,
+		Boards:         cfg.Boards,
+		BoardPons:      cfg.BoardPons,
+		PonsPerBoard:   cfg.PonsPerBoard,
+		BoardPonMap:    cfg.BoardPonMap,
+		HTTPURL:        getEnv("OLT_HTTP_URL", ""),
+		HTTPUser:       getEnv("OLT_HTTP_USER", ""),
+		HTTPPass:       getEnv("OLT_HTTP_PASS", ""),
+		HTTPKey:        getEnv("OLT_HTTP_KEY", ""),
+		HTTPInsecure:   strings.EqualFold(getEnv("OLT_HTTP_INSECURE", ""), "true"),
+		HTTPTimeoutSec: getEnvAsInt("OLT_HTTP_TIMEOUT_SECONDS", 0),
 	}
+	cfg.EnabledVendors = ParseEnabledVendors(getEnv("ENABLED_VENDORS", ""))
 	// OLTS may be supplied inline (env), via OLTS_FILE (path to a JSON file), or
 	// fetched live from the OLT registry (REGISTRY_URL) — the canonical inventory.
 	// Precedence: OLTS > OLTS_FILE > REGISTRY_URL > legacy SNMP_*. A

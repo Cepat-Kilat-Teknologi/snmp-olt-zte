@@ -5,12 +5,14 @@
 Real-time ONU event monitoring via SNMP Trap listener with multi-platform
 webhook notifications (Discord, Slack, Telegram). Events are batched per
 severity with configurable intervals, deduplicated per ONU, and re-verified
-via SNMP before sending to eliminate false alarms.
+via SNMP before sending to eliminate false alarms. Supports ZTE traps, HSGQ
+`.50224` trap PDUs, source-aware multi-OLT routing (`SourceAwareFetcher`),
+and multi-OLT RX power monitoring (`PowerMonitorTargets`).
 
 ## Architecture
 
 ```
-                    ZTE C320/C300 OLT
+                ZTE / Multi-Vendor OLT
                          |
                    SNMP Trap (UDP 1620)
                          |

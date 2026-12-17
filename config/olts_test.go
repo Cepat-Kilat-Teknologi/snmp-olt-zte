@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -366,5 +367,164 @@ func TestLoadConfig_OLTSFileMissingFailsFast(t *testing.T) {
 
 	if _, err := LoadConfig(); err == nil {
 		t.Fatal("expected LoadConfig to fail fast on a missing OLTS_FILE")
+	}
+}
+
+func TestNormalizeVendorAndDefaults(t *testing.T) {
+	cases := []struct {
+		raw     string
+		want    string
+		wantErr bool
+	}{
+		{"", VendorZTE, false},
+		{"zte", VendorZTE, false},
+		{"ZTE", VendorZTE, false},
+		{"hsgq", VendorHSGQEPON, false},
+		{"hsgq_epon", VendorHSGQEPON, false},
+		{"hsgq-epon", VendorHSGQEPON, false},
+		{"hsgq_gpon", VendorHSGQGPON, false},
+		{"hsgq-gpon", VendorHSGQGPON, false},
+		{"hioso", VendorHiOSO, false},
+		{"hioso_epon", VendorHiOSO, false},
+		{"hioso-epon", VendorHiOSO, false},
+		{"hisfocus", VendorHiOSO, false},
+		{"hisfocus-epon", VendorHiOSO, false},
+		{"joelink", VendorHiOSO, false},
+		{"joelink_epon", VendorHiOSO, false},
+		{"cdata", VendorCDataEPON, false},
+		{"cdata_epon", VendorCDataEPON, false},
+		{"cdata-epon", VendorCDataEPON, false},
+		{"cdata_gpon", VendorCDataGPON, false},
+		{"cdata-gpon", VendorCDataGPON, false},
+		{"zte_c600", VendorZTEC600, false},
+		{"c600", VendorZTEC600, false},
+		{"c620", VendorZTEC600, false},
+		{"zte-c620", VendorZTEC600, false},
+		{"zte_epon", VendorZTEEPON, false},
+		{"zte-epon", VendorZTEEPON, false},
+		{"auto", VendorAuto, false},
+		{"unknown_vendor", "", true},
+	}
+	for _, tc := range cases {
+		got, err := NormalizeVendor(tc.raw)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("NormalizeVendor(%q) expected error", tc.raw)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("NormalizeVendor(%q) = (%q, %v), want (%q, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+
+	if got := ParseEnabledVendors(""); got != nil {
+		t.Errorf("ParseEnabledVendors('') = %v, want nil", got)
+	}
+	ev := ParseEnabledVendors("zte, zte_c600, zte-epon, hsgq, hsgq-gpon, hioso, cdata, cdata-gpon")
+	if !ev[VendorZTE] || !ev[VendorZTEC600] || !ev[VendorZTEEPON] || !ev[VendorHSGQEPON] || !ev[VendorHSGQGPON] || !ev[VendorHiOSO] || !ev[VendorCDataEPON] || !ev[VendorCDataGPON] || len(ev) != 8 {
+		t.Errorf("ParseEnabledVendors = %v", ev)
+	}
+}
+
+func TestBuildOLTRegistry_MultiVendorHSGQ(t *testing.T) {
+	js := `[
+		{"id":"zte-c320","host":"10.0.0.1","community":"public","boards":"1,2"},
+		{"id":"hsgq-epon-8p","vendor":"hsgq_epon","host":"192.0.2.10","port":16101,"community":"ro","boards":"1:8"},
+		{"id":"olt-gpon","vendor":"hsgq_gpon","host":"192.0.2.11","port":161,"community":"ro","boards":"1:8"},
+		{"id":"hioso-ha7304","vendor":"hioso","host":"192.0.2.12","port":161,"community":"ro","boards":"1:4"},
+		{"id":"hioso-ha7302","vendor":"hioso_epon","host":"192.0.2.13","port":161,"community":"ro","boards":"1:2","max_onu_per_pon":128},
+		{"id":"cdata-fd1108","vendor":"cdata_epon","host":"192.0.2.14","port":161,"community":"ro","boards":"1:8"},
+		{"id":"cdata-fd1608","vendor":"cdata_gpon","host":"192.0.2.15","port":161,"community":"ro","boards":"1:8"}
+	]`
+	olts, def, err := BuildOLTRegistry(js, "", legacyOK())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if def != "zte-c320" || len(olts) != 7 {
+		t.Fatalf("def=%q len=%d", def, len(olts))
+	}
+	if olts[5].Vendor != VendorCDataEPON || olts[5].MaxOnuPerPon != DefaultCDataEPONMaxOnuPerPon || olts[5].RxScale != DefaultCDataRxScale {
+		t.Fatalf("cdata_epon defaults mismatch: %+v", olts[5])
+	}
+	if olts[6].Vendor != VendorCDataGPON || olts[6].MaxOnuPerPon != DefaultCDataGPONMaxOnuPerPon || olts[6].RxScale != DefaultCDataRxScale {
+		t.Fatalf("cdata_gpon defaults mismatch: %+v", olts[6])
+	}
+	if olts[2].Vendor != VendorHSGQGPON || olts[2].MaxOnuPerPon != DefaultHSGQGPONMaxOnuPerPon || olts[2].MIBProfile != MIBProfileHSGQ || olts[2].RxScale != DefaultHSGQRxScale {
+		t.Fatalf("hsgq_gpon defaults mismatch: %+v", olts[2])
+	}
+	if olts[3].Vendor != VendorHiOSO || olts[3].MaxOnuPerPon != DefaultHiOSOMaxOnuPerPon {
+		t.Fatalf("hioso HA7304 defaults mismatch: %+v", olts[3])
+	}
+	if olts[4].Vendor != VendorHiOSO || olts[4].MaxOnuPerPon != 128 {
+		t.Fatalf("hioso HA7302 override mismatch: %+v", olts[4])
+	}
+	if olts[0].Vendor != VendorZTE || olts[0].MaxOnuPerPon != DefaultZTEMaxOnuPerPon {
+		t.Errorf("ZTE defaults wrong: %+v", olts[0])
+	}
+	if olts[1].Vendor != VendorHSGQEPON || olts[1].MaxOnuPerPon != DefaultHSGQMaxOnuPerPon || olts[1].MIBProfile != MIBProfileAuto || olts[1].RxScale != DefaultHSGQRxScale {
+		t.Errorf("HSGQ defaults wrong: %+v", olts[1])
+	}
+
+	// Unsupported vendor fails fast
+	if _, _, err := BuildOLTRegistry(`[{"id":"bad","vendor":"unknown","host":"1.1.1.1","community":"c"}]`, "", legacyOK()); err == nil {
+		t.Fatal("expected error for unsupported vendor")
+	}
+}
+
+func TestBuildOLTRegistry_HSGQHTTPEnrichmentFields(t *testing.T) {
+	js := `[{
+		"id":"hsgq-http",
+		"vendor":"hsgq_epon",
+		"host":"192.0.2.10",
+		"port":16101,
+		"community":"ro",
+		"boards":"1:8",
+		"http_url":"http://192.0.2.10:8081/",
+		"http_user":"admin",
+		"http_pass":"secret",
+		"http_key":"customkey",
+		"http_insecure":true,
+		"http_timeout_seconds":12
+	}]`
+	olts, _, err := BuildOLTRegistry(js, "", legacyOK())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := olts[0]
+	if got.HTTPURL != "http://192.0.2.10:8081/" || got.HTTPUser != "admin" || got.HTTPPass != "secret" ||
+		got.HTTPKey != "customkey" || !got.HTTPInsecure || got.HTTPTimeoutSec != 12 {
+		t.Fatalf("HTTP enrichment fields mismatch: %+v", got)
+	}
+}
+
+func TestParseEnabledVendorsAndDefaults_EdgeCases(t *testing.T) {
+	if m := ParseEnabledVendors(""); m != nil {
+		t.Fatalf("empty ParseEnabledVendors = %v, want nil", m)
+	}
+	if m := ParseEnabledVendors("zte, , hioso, cdata, zte_c600, zte_epon, hsgq_gpon, cdata_gpon"); !m[VendorHiOSO] || !m[VendorCDataEPON] {
+		t.Fatalf("ParseEnabledVendors valid = %v", m)
+	}
+	if m := ParseEnabledVendors("zte,custom_vendor"); !m[VendorZTE] || !m["custom_vendor"] {
+		t.Fatalf("ParseEnabledVendors custom = %v", m)
+	}
+
+	// applyVendorDefaults for every vendor
+	for _, v := range []string{VendorZTE, VendorZTEC600, VendorZTEEPON, VendorHSGQEPON, VendorHSGQGPON, VendorHiOSO, VendorCDataEPON, VendorCDataGPON, VendorAuto} {
+		o := OLTRuntimeConfig{Vendor: v}
+		applyVendorDefaults(&o)
+		if v != VendorAuto && o.MaxOnuPerPon <= 0 {
+			t.Errorf("vendor %s: MaxOnuPerPon not defaulted", v)
+		}
+	}
+}
+
+func TestBuildOLTRegistry_RejectsMaxOnuPerPonAboveIndexRange(t *testing.T) {
+	_, _, err := BuildOLTRegistry(`[{"id":"big","host":"192.0.2.1","community":"x","vendor":"zte","max_onu_per_pon":256}]`, "", OLTRuntimeConfig{})
+	if err == nil || !strings.Contains(err.Error(), `"big"`) {
+		t.Fatalf("expected error naming OLT big, got %v", err)
+	}
+	if _, _, err := BuildOLTRegistry(`[{"id":"ok","host":"192.0.2.1","community":"x","vendor":"zte","max_onu_per_pon":255}]`, "", OLTRuntimeConfig{}); err != nil {
+		t.Fatalf("255 must be accepted: %v", err)
 	}
 }

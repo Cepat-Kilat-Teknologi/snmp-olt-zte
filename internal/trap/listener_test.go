@@ -957,3 +957,36 @@ func TestShardFor_SameONUSameWorker(t *testing.T) {
 		t.Fatal("expected ONUs to spread over workers")
 	}
 }
+
+func TestHandleTrap_HSGQEPON(t *testing.T) {
+	ch := make(chan model.TrapEvent, 1)
+	l := NewListener(ListenerConfig{
+		Port:           1620,
+		Community:      "public",
+		AllowedSources: allowAllTestSources(t, "192.0.2.50"),
+		Workers:        1,
+		QueueSize:      8,
+		OnEvent: func(ev model.TrapEvent) {
+			ch <- ev
+		},
+	})
+	defer func() { _ = l.Close() }()
+
+	pkt := &gosnmp.SnmpPacket{
+		Community: "public",
+		Variables: []gosnmp.SnmpPDU{
+			{Name: OIDHSGQOnuName + ".16777733", Value: []byte("HSGQ-ONU-5")}, // PON 2, ONU 5
+			{Name: OIDHSGQOnuMAC + ".16777733", Value: "aabbccddeeff"},
+			{Name: OIDHSGQOnuStatus + ".16777733", Value: 3}, // LOS
+		},
+	}
+	l.handleTrap(pkt, &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 12345})
+
+	ev := waitEvent(t, ch)
+	if ev.Board != 1 || ev.PON != 2 || ev.OnuID != 5 {
+		t.Fatalf("index=(%d,%d,%d), want (1,2,5)", ev.Board, ev.PON, ev.OnuID)
+	}
+	if ev.SerialNumber != "AA:BB:CC:DD:EE:FF" || ev.Name != "HSGQ-ONU-5" || ev.EventType != "LOS" {
+		t.Fatalf("event mismatch: %+v", ev)
+	}
+}

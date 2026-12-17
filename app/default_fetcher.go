@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 
+	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/errors"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/model"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/trap"
 )
 
 // errNoDefaultOLT is returned when the registry has no default OLT to serve a
@@ -42,4 +44,38 @@ func (f defaultOLTFetcher) InvalidateONUCache(ctx context.Context, boardID, ponI
 		return errNoDefaultOLT
 	}
 	return e.UC.InvalidateONUCache(ctx, boardID, ponID, onuID)
+}
+
+// ForSource routes a trap to the OLT that sent it. With several OLTs
+// registered, an unmatched source must not fall back to the default OLT:
+// that would verify the ONU against the wrong device. A single-OLT
+// deployment keeps the fallback because the trap source may be NAT-ed.
+func (f defaultOLTFetcher) ForSource(source string) trap.ONUDetailFetcher {
+	if e, ok := f.reg.GetByHost(source); ok && e.UC != nil {
+		return e.UC
+	}
+	if f.reg.Len() > 1 {
+		return unknownSourceFetcher{}
+	}
+	return f
+}
+
+// errUnknownTrapSource is a config-type error, which the batcher does not
+// queue for retry.
+var errUnknownTrapSource = apperrors.NewConfigError("trap source does not match a registered OLT", nil)
+
+// unknownSourceFetcher fails every lookup so the trap handler skips
+// verification instead of reading another OLT.
+type unknownSourceFetcher struct{}
+
+func (unknownSourceFetcher) GetByBoardIDAndPonID(context.Context, int, int) ([]model.ONUInfoPerBoard, error) {
+	return nil, errUnknownTrapSource
+}
+
+func (unknownSourceFetcher) GetByBoardIDPonIDAndOnuID(context.Context, int, int, int) (model.ONUCustomerInfo, error) {
+	return model.ONUCustomerInfo{}, errUnknownTrapSource
+}
+
+func (unknownSourceFetcher) InvalidateONUCache(context.Context, int, int, int) error {
+	return errUnknownTrapSource
 }

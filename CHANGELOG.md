@@ -7,12 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Pluggable multi-vendor OLT driver architecture** (`internal/driver/`, `internal/driver/nscrtv/`, `internal/usecase/driver_usecase.go`) implementing `OnuUseCaseInterface` with Redis caching, `singleflight`, and `GET /uplinks` support while leaving `internal/usecase/onu.go` untouched.
+- **HSGQ EPON & GPON drivers (`hsgq_epon`, `hsgq_gpon`)** (`internal/driver/hsgq/`) supporting EPON (`.50224.3.3` / NSCRTV `.17409`) and GPON (`.50224.3.12`), plus optional hybrid HTTP enrichment (`/onu_allow_list`, `/ontinfo_table`) with `PonCacheInvalidator` and 30s failure cooldown.
+- **HiOSO / HISFOCUS / Joelink EPON driver (`hioso`, aliases `hisfocus`, `joelink`)** (`internal/driver/hioso/`) supporting `.25355` across 2/4/8/16-PON models with authoritative link-state `.39.1`, Rx/Tx DDM, chipset `onu_type`, ghost zero-MAC filtering, and Net-SNMP `.8072` fallback auto-detection.
+- **C-Data EPON & GPON drivers (`cdata_epon`, `cdata_gpon`)** (`internal/driver/cdata/`) supporting `.17409.2.3.4.*` (EPON) and `.17409.2.8.4.*` (GPON, including `.12`/`.13`/`.102`/`.103` timestamps and `-4000` offline floor sentinel), model-OID auto-detection, and space-separated uplink port parsing.
+- **ZTE C600/C620 Titan GPON (`zte_c600`) & ZTE C300/C320 EPON (`zte_epon`) drivers** (`internal/driver/zte/`) supporting `.3902.1082.500.*` scoped per-PON walks and `.3902.1015.1010.*` ETGO EPON walks.
+- **Multi-vendor configuration & auto-detection**: per-OLT `vendor`, `mib_profile`, `max_onu_per_pon`, `rx_scale`, and `http_*` fields in `OLTS`/`OLTS_FILE`, `OLT_*` and `ENABLED_VENDORS` env vars, plus `vendor: "auto"` live detection.
+- **Multi-OLT power monitoring & trap decoding**: `PowerMonitorTargets` scans all registered OLTs, `SourceAwareFetcher` routes trap checks to the matching OLT, and `internal/trap/handler.go` decodes HSGQ `.50224` trap PDUs.
+
 ### Changed
 
 - Helm chart 3.2.7 adds an icon, home and source links, keywords and a maintainer
   to `Chart.yaml`. The app version stays 3.5.3.
 - README, Docker Compose and Kustomize examples pin image 3.5.3 (they still
   said 3.5.0).
+- **Dynamic per-OLT ONU ID validation**: `ValidateOnuIDParamWithMax` / `dynamicValidateOnuID` enforces per-OLT `MaxOnuPerPon` (`64` for EPON, `128` for GPON and HiOSO flat-LLID).
+- **Extended `POST /api/v1/test`**: probes `sysObjectID.0` and `sysDescr.0` alongside `sysUpTime.0` and returns `sysObjectID`, `sysDescr`, `detected_vendor`, and `vendor_supported`.
+
+### Documentation
+
+- Added [docs/MULTI_VENDOR_OLT.md](docs/MULTI_VENDOR_OLT.md) and per-vendor guides (`docs/vendors/ZTE.md`, `docs/vendors/HSGQ.md`, `docs/vendors/HIOSO.md`, `docs/vendors/CDATA.md`); updated `docs/INDEX.md`, `api/openapi.yaml`, `.env.example`, `README.md`, `ARCHITECTURE.md`, `GUIDES.md`, and `CLAUDE.md`.
 
 ## [3.5.3] - 2026-12-15
 
@@ -84,7 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [3.5.0] - 2026-12-08
 
 ### Changed
-- Aligned `.env.example`, `docs/AGENT_REFERENCE.md`, and `README.md` with the
+- Aligned `.env.example`, `docs/INDEX.md`, and `README.md` with the
   environment variables read by the code: documented `OLT_TIMEZONE`,
   `SNMP_MAX_CONCURRENT`, `SNMP_TIMEOUT_SECONDS`, `SNMP_RETRIES`,
   `SNMP_MAX_REPETITIONS`, `REGISTRY_STARTUP_TIMEOUT`, `REGISTRY_POLL_INTERVAL`,

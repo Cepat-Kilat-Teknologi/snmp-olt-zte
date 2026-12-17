@@ -250,6 +250,11 @@ func TestSNMPTester_BlockedAddresses(t *testing.T) {
 		{"ipv4 broadcast", "255.255.255.255"},
 		{"ipv4-mapped broadcast", "::ffff:255.255.255.255"},
 		{"aws ipv6 metadata", "fd00:ec2::254"},
+		{"cgnat", "100.64.1.1"},
+		{"ietf protocol assignments", "192.0.0.8"},
+		{"nat64 embedded ipv4", "64:ff9b::a00:1"},
+		{"6to4 embedded ipv4", "2002:a00:1::1"},
+		{"teredo", "2001:0:4136:e378::1"},
 		{"scoped ipv6 address", "fd00::1%eth0"},
 		{"scoped link-local ipv6", "fe80::1%eth0"},
 	}

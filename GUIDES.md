@@ -1,6 +1,6 @@
 # Deployment Guide - snmp-olt-zte
 
-Guide for deploying the snmp-olt-zte service (ZTE C320 and C300 OLTs) in various environments.
+Guide for deploying the `snmp-olt-zte` multi-vendor OLT monitoring service (**ZTE**, **HSGQ**, **HiOSO / HISFOCUS / Joelink**, and **C-Data**) in various environments. See [docs/MULTI_VENDOR_OLT.md](docs/MULTI_VENDOR_OLT.md) for per-vendor OLT configuration details.
 
 ## Table of Contents
 
@@ -38,7 +38,7 @@ Guide for deploying the snmp-olt-zte service (ZTE C320 and C300 OLTs) in various
 - Docker 20.10+ and Docker Compose 2.0+ (for Docker deployment)
 - Go 1.26+ (for binary deployment)
 - Redis 7.0+ (standalone or external)
-- Network access to the ZTE C320 or C300 OLT (SNMP port 161)
+- Network access to your OLT device(s) over SNMP (UDP port 161 or custom forwarded port)
 
 ### Network Requirements
 

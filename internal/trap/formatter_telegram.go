@@ -41,10 +41,10 @@ func (f *TelegramFormatter) Format(event model.TrapEvent) ([]byte, error) {
 	if event.OnuType != "" {
 		fmt.Fprintf(&b, "<b>ONU Type:</b> %s\n", event.OnuType)
 	}
-	if event.RXPower != "" {
+	if hasDisplayValue(event.RXPower) {
 		fmt.Fprintf(&b, "<b>RX Power:</b> %s dBm\n", event.RXPower)
 	}
-	if event.Description != "" {
+	if hasDisplayValue(event.Description) {
 		fmt.Fprintf(&b, "<b>Address:</b> %s\n", event.Description)
 	}
 
@@ -79,7 +79,7 @@ func (f *TelegramFormatter) FormatBatch(sev Severity, events []model.TrapEvent) 
 		fmt.Fprintf(&b, "<b>Address</b> : %s\n", fieldOrDash(e.Description))
 		fmt.Fprintf(&b, "<b>Event</b> : %s\n", e.EventType)
 		fmt.Fprintf(&b, "<b>Board/PON/ONU</b> : %d/%d/%d\n", e.Board, e.PON, e.OnuID)
-		if e.RXPower != "" {
+		if hasDisplayValue(e.RXPower) {
 			fmt.Fprintf(&b, "<b>RX Power</b> : %s dBm\n", e.RXPower)
 		}
 		fmt.Fprintf(&b, "<b>Last Online</b> : %s\n", formatLastOnline(e))

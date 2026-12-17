@@ -54,10 +54,10 @@ func (f *DiscordFormatter) Format(event model.TrapEvent) ([]byte, error) {
 	if event.OnuType != "" {
 		fields = append(fields, discordField{Name: "ONU Type", Value: event.OnuType, Inline: true})
 	}
-	if event.RXPower != "" {
+	if hasDisplayValue(event.RXPower) {
 		fields = append(fields, discordField{Name: "RX Power", Value: event.RXPower + " dBm", Inline: true})
 	}
-	if event.Description != "" {
+	if hasDisplayValue(event.Description) {
 		fields = append(fields, discordField{Name: "Address", Value: event.Description, Inline: false})
 	}
 
@@ -101,7 +101,7 @@ func (f *DiscordFormatter) FormatBatch(sev Severity, events []model.TrapEvent) (
 		desc += fmt.Sprintf("**Address** : %s\n", fieldOrDash(e.Description))
 		desc += fmt.Sprintf("**Event** : %s\n", e.EventType)
 		desc += fmt.Sprintf("**Board/PON/ONU** : %d/%d/%d\n", e.Board, e.PON, e.OnuID)
-		if e.RXPower != "" {
+		if hasDisplayValue(e.RXPower) {
 			desc += fmt.Sprintf("**RX Power** : %s dBm\n", e.RXPower)
 		}
 		desc += fmt.Sprintf("**Last Online** : %s\n", formatLastOnline(e))

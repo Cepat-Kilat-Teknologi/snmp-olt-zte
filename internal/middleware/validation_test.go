@@ -395,3 +395,29 @@ func TestValidateOnuIDParam(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateOnuIDParamWithMax(t *testing.T) {
+	mw := ValidateOnuIDParamWithMax(64)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, tc := range []struct {
+		id   string
+		want int
+	}{
+		{"1", http.StatusOK},
+		{"64", http.StatusOK},
+		{"65", http.StatusBadRequest},
+		{"0", http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/onu/"+tc.id, nil)
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("onu_id", tc.id)
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		rr := httptest.NewRecorder()
+		mw.ServeHTTP(rr, req)
+		if rr.Code != tc.want {
+			t.Errorf("onu_id=%s status=%d, want %d", tc.id, rr.Code, tc.want)
+		}
+	}
+}

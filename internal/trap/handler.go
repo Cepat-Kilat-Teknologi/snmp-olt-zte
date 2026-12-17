@@ -29,6 +29,12 @@ type ONUDetailFetcher interface {
 	InvalidateONUCache(ctx context.Context, boardID, ponID, onuID int) error
 }
 
+// SourceAwareFetcher is optionally implemented by multi-OLT fetchers to route
+// trap verification to the OLT matching event.Source.
+type SourceAwareFetcher interface {
+	ForSource(source string) ONUDetailFetcher
+}
+
 // Handler processes trap events and dispatches notifications
 type Handler struct {
 	webhook    *WebhookClient
@@ -64,12 +70,19 @@ func (h *Handler) HandleEvent(event model.TrapEvent) {
 
 	// Query actual ONU status from SNMP — don't trust trap OID or cache
 	if h.onuFetcher != nil {
+		fetcher := h.onuFetcher
+		if sf, ok := h.onuFetcher.(SourceAwareFetcher); ok && event.Source != "" {
+			if routed := sf.ForSource(event.Source); routed != nil {
+				fetcher = routed
+			}
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		_ = h.onuFetcher.InvalidateONUCache(ctx, event.Board, event.PON, event.OnuID)
+		_ = fetcher.InvalidateONUCache(ctx, event.Board, event.PON, event.OnuID)
 
-		detail, err := h.onuFetcher.GetByBoardIDPonIDAndOnuID(ctx, event.Board, event.PON, event.OnuID)
+		detail, err := fetcher.GetByBoardIDPonIDAndOnuID(ctx, event.Board, event.PON, event.OnuID)
 		if err == nil && detail.ID != 0 && detail.Status == "" {
 			err = errStatusUnavailable
 		}
