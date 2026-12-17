@@ -2,6 +2,35 @@ apiVersion: v1
 entries:
   snmp-olt-zte:
   - apiVersion: v2
+    appVersion: 3.6.0
+    created: "2026-12-17T10:10:53.446760458Z"
+    dependencies:
+    - condition: redis.enabled
+      name: redis
+      repository: https://charts.bitnami.com/bitnami
+      version: ~18.x
+    description: Monitoring ZTE C320 & C300 OLTs via SNMP — multi-OLT REST API with
+      Redis caching
+    digest: 29ff4bda2dec3e20d12f4c39856801371ce755128646d6a35ddd05f78f75b8ab
+    home: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte
+    icon: https://raw.githubusercontent.com/Cepat-Kilat-Teknologi/snmp-olt-zte/main/docs/assets/icon.png
+    keywords:
+    - zte
+    - olt
+    - gpon
+    - snmp
+    - monitoring
+    maintainers:
+    - name: sumitroajiprabowo
+      url: https://github.com/sumitroajiprabowo
+    name: snmp-olt-zte
+    sources:
+    - https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte
+    type: application
+    urls:
+    - https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/releases/download/snmp-olt-zte-3.3.0/snmp-olt-zte-3.3.0.tgz
+    version: 3.3.0
+  - apiVersion: v2
     appVersion: 3.5.3
     created: "2026-12-15T06:28:57.839931243Z"
     dependencies:
@@ -141,4 +170,4 @@ entries:
     urls:
     - https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/releases/download/snmp-olt-zte-3.2.0/snmp-olt-zte-3.2.0.tgz
     version: 3.2.0
-generated: "2026-12-15T06:28:57.839945485Z"
+generated: "2026-12-17T10:10:53.446778649Z"
