@@ -571,3 +571,60 @@ func TestEPONDriver_ActiveProfile_DetectErrorIsNotCached(t *testing.T) {
 		t.Fatalf("detection not retried: resolved=%v calls=%d", e.resolved, calls)
 	}
 }
+
+func TestEPONDriver_ActiveProfile_NativeDetected(t *testing.T) {
+	repo := &mockSNMP{getFn: func(_ context.Context, _ []string) (*gosnmp.SnmpPacket, error) {
+		return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{
+			{Type: gosnmp.ObjectIdentifier, Value: ".1.3.6.1.4.1.50224.3.3"},
+			{Type: gosnmp.OctetString, Value: []byte("olt")},
+		}}, nil
+	}}
+	drv, err := NewEPONDriver(repo, nil, config.OLTRuntimeConfig{Vendor: config.VendorHSGQEPON})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := drv.(*EPONDriver)
+	if got := e.activeProfile(context.Background()); got.name != config.MIBProfileHSGQ || !e.resolved {
+		t.Fatalf("profile = %q resolved = %v, want native and resolved", got.name, e.resolved)
+	}
+}
+
+func TestEPONDriver_FetchONUDetail_DescriptionFallback(t *testing.T) {
+	tests := []struct {
+		name     string
+		desc     string
+		descAlt  string
+		wantDesc string
+	}{
+		{"alt description used when primary is empty", "", "from-alt", "from-alt"},
+		{"N/A description falls back to the ONU name", "N/A", "", "user"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &mockSNMP{getFn: func(_ context.Context, oids []string) (*gosnmp.SnmpPacket, error) {
+				vars := make([]gosnmp.SnmpPDU, 0, len(oids))
+				for _, o := range oids {
+					switch {
+					case strings.HasPrefix(o, nativeProfile.onuName+"."):
+						vars = append(vars, gosnmp.SnmpPDU{Name: o, Value: []byte("user")})
+					case strings.HasPrefix(o, nativeProfile.onuStat+"."):
+						vars = append(vars, gosnmp.SnmpPDU{Name: o, Value: 1})
+					case strings.HasPrefix(o, nativeProfile.onuDescAlt+"."):
+						vars = append(vars, gosnmp.SnmpPDU{Name: o, Value: []byte(tt.descAlt)})
+					case strings.HasPrefix(o, nativeProfile.onuDesc+"."):
+						vars = append(vars, gosnmp.SnmpPDU{Name: o, Value: []byte(tt.desc)})
+					}
+				}
+				return &gosnmp.SnmpPacket{Variables: vars}, nil
+			}}
+			drv, err := NewEPONDriver(repo, &config.Config{}, config.OLTRuntimeConfig{MIBProfile: config.MIBProfileHSGQ})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := drv.FetchONUDetail(context.Background(), 1, 1, 1)
+			if err != nil || d.Name != "user" || d.Description != tt.wantDesc {
+				t.Fatalf("detail = %+v, err = %v, want description %q", d, err, tt.wantDesc)
+			}
+		})
+	}
+}

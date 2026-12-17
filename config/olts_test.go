@@ -528,3 +528,42 @@ func TestBuildOLTRegistry_RejectsMaxOnuPerPonAboveIndexRange(t *testing.T) {
 		t.Fatalf("255 must be accepted: %v", err)
 	}
 }
+
+func TestParseEnabledVendors_AliasesAndEmptySet(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"joelink", VendorHiOSO},
+		{"joelink-epon", VendorHiOSO},
+		{"c600", VendorZTEC600},
+		{"c620", VendorZTEC600},
+		{"zte_titan", VendorZTEC600},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			if m := ParseEnabledVendors(tc.raw); !m[tc.want] || len(m) != 1 {
+				t.Fatalf("ParseEnabledVendors(%q) = %v, want only %s", tc.raw, m, tc.want)
+			}
+		})
+	}
+	if m := ParseEnabledVendors(" , "); m != nil {
+		t.Fatalf("separators only = %v, want nil", m)
+	}
+}
+
+func TestBuildOLTRegistry_LegacyUnknownVendor(t *testing.T) {
+	legacy := legacyOK()
+	legacy.Vendor = "no_such_vendor"
+	if _, _, err := BuildOLTRegistry("", "", legacy); err == nil {
+		t.Fatal("expected error for unknown legacy vendor")
+	}
+}
+
+func TestApplyVendorDefaults_EmptyVendorIsZTE(t *testing.T) {
+	o := OLTRuntimeConfig{}
+	applyVendorDefaults(&o)
+	if o.Vendor != VendorZTE {
+		t.Fatalf("Vendor = %q, want %q", o.Vendor, VendorZTE)
+	}
+}

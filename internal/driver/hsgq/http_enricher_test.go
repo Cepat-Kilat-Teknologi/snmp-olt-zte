@@ -688,3 +688,105 @@ func TestReadCappedBody(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPEnricher_LoginErrorPaths(t *testing.T) {
+	okLogin := func(w http.ResponseWriter) {
+		w.Header().Set("X-Token", "t")
+		_, _ = w.Write([]byte(`{"code":1}`))
+	}
+	cases := []struct {
+		name    string
+		handler func(w http.ResponseWriter, r *http.Request)
+		wantErr string
+		isAuth  bool
+	}{
+		{"redirect with location", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/#/login", http.StatusFound)
+		}, "", true},
+		{"server error", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }, "login status 500", false},
+		{"bad json", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`not json`)) }, "login rejected", false},
+		{"code not one", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"code":0}`)) }, "login rejected", false},
+		{"ok", func(w http.ResponseWriter, _ *http.Request) { okLogin(w) }, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(tc.handler))
+			defer srv.Close()
+			e := newHTTPEnricher(config.OLTRuntimeConfig{HTTPURL: srv.URL, HTTPUser: "a", HTTPPass: "b", HTTPTimeoutSec: 5})
+			tok, err := e.login(context.Background())
+			switch {
+			case tc.isAuth:
+				if !errors.Is(err, errUnauthorized) {
+					t.Fatalf("err = %v, want errUnauthorized", err)
+				}
+			case tc.wantErr != "":
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+			default:
+				if err != nil || tok != "t" {
+					t.Fatalf("tok=%q err=%v", tok, err)
+				}
+			}
+		})
+	}
+
+	t.Run("invalid base URL", func(t *testing.T) {
+		e := newHTTPEnricher(config.OLTRuntimeConfig{HTTPURL: "http://example.invalid", HTTPUser: "a", HTTPPass: "b"})
+		e.baseURL = "http://bad host\x7f"
+		if _, err := e.login(context.Background()); err == nil {
+			t.Fatal("expected request build error")
+		}
+		if _, err := e.fetchPonRows(context.Background(), 1, "t"); err == nil {
+			t.Fatal("expected request build error from fetchPonRows")
+		}
+	})
+
+	t.Run("connection refused", func(t *testing.T) {
+		srv := httptest.NewServer(http.NotFoundHandler())
+		url := srv.URL
+		srv.Close()
+		e := newHTTPEnricher(config.OLTRuntimeConfig{HTTPURL: url, HTTPUser: "a", HTTPPass: "b", HTTPTimeoutSec: 2})
+		if _, err := e.login(context.Background()); err == nil {
+			t.Fatal("expected login transport error")
+		}
+		if _, err := e.fetchPonRows(context.Background(), 1, "t"); err == nil {
+			t.Fatal("expected fetch transport error")
+		}
+	})
+}
+
+func TestHTTPEnricher_FetchRetryWaitHonoursContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	e := newHTTPEnricher(config.OLTRuntimeConfig{HTTPURL: srv.URL, HTTPUser: "a", HTTPPass: "b", HTTPTimeoutSec: 5})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := e.fetchPonRowsWithRetry(ctx, 1, "t"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestHTTPEnricher_FetchFollowsNoRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/login", http.StatusFound)
+	}))
+	defer srv.Close()
+	e := newHTTPEnricher(config.OLTRuntimeConfig{HTTPURL: srv.URL, HTTPUser: "a", HTTPPass: "b", HTTPTimeoutSec: 5})
+	if _, err := e.fetchPonRows(context.Background(), 1, "t"); !errors.Is(err, errUnauthorized) {
+		t.Fatalf("err = %v, want errUnauthorized", err)
+	}
+}
+
+func TestDecodeGPONHTTPRows_RowsEnvelope(t *testing.T) {
+	body := []byte(`{"code":1,"rows":[{"port_id":2,"ont_id":3,"ont_description":"x"},{"port_id":9,"ont_id":1}]}`)
+	rows, err := decodeGPONHTTPRows(body, 2)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rows) != 1 || rows[0].OnuID != 3 || rows[0].OnuDesc != "x" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
