@@ -26,7 +26,13 @@ const compositeBase uint32 = 0x01000000
 // EncodeIndex encodes (ponID, onuID) into the 32-bit EPON ONU composite index:
 //
 //	0x01000000 | (ponID << 8) | onuID
+//
+// Values outside 1..255 do not fit a byte and would alias another ONU, so
+// they return 0, an index no device answers for.
 func EncodeIndex(ponID, onuID int) uint32 {
+	if ponID < 1 || ponID > 0xFF || onuID < 1 || onuID > 0xFF {
+		return 0
+	}
 	return compositeBase | (uint32(ponID&0xFF) << 8) | uint32(onuID&0xFF)
 }
 

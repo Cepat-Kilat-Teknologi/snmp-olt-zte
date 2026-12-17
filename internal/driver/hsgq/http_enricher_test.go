@@ -630,3 +630,39 @@ func TestHTTPEnricher_RedirectEmptyTokenAndOversizedBody(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPEnricher_FirstCallerCancelDoesNotFailWaiters(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 4)
+	e, _ := newSlowListEnricher(t, release, started)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan bool, 1)
+	go func() {
+		_, ok := e.FetchPon(ctx, 1)
+		first <- ok
+	}()
+	<-started
+
+	second := make(chan bool, 1)
+	go func() {
+		_, ok := e.FetchPon(context.Background(), 1)
+		second <- ok
+	}()
+	// Let the second caller join the in-flight fetch before the first leaves.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(started) == 0 {
+			break
+		}
+		<-started
+	}
+	cancel()
+	if ok := <-first; ok {
+		t.Fatal("canceled caller must return not-ok")
+	}
+	close(release)
+	if ok := <-second; !ok {
+		t.Fatal("waiter must still get rows after the first caller canceled")
+	}
+}

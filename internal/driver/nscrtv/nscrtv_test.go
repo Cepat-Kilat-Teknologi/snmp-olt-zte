@@ -76,3 +76,14 @@ func TestDecodeIndex_RejectsForeignUpperBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeIndex_OutOfRangeDoesNotAlias(t *testing.T) {
+	for _, tc := range [][2]int{{0, 1}, {1, 0}, {256, 1}, {1, 256}, {-1, 1}} {
+		if got := EncodeIndex(tc[0], tc[1]); got != 0 {
+			t.Errorf("EncodeIndex(%d, %d) = 0x%X, want 0", tc[0], tc[1], got)
+		}
+	}
+	if got := EncodeIndex(255, 255); got != 0x0100FFFF {
+		t.Errorf("EncodeIndex(255, 255) = 0x%X, want 0x0100FFFF", got)
+	}
+}

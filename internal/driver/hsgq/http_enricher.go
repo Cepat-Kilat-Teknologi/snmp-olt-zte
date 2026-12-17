@@ -175,10 +175,29 @@ func (e *httpEnricher) FetchPon(ctx context.Context, ponID int) (map[int]httpOnu
 	e.mu.Unlock()
 
 	// One in-flight fetch per PON; e.mu is never held across network I/O.
-	v, err, _ := e.sf.Do(strconv.Itoa(ponID), func() (any, error) {
-		return e.refreshPon(ctx, ponID)
+	// The shared fetch must outlive the first caller: if that caller cancels,
+	// every coalesced waiter would otherwise get context.Canceled. Each caller
+	// still returns as soon as its own ctx ends.
+	ch := e.sf.DoChan(strconv.Itoa(ponID), func() (any, error) {
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*e.client.Timeout)
+		defer cancel()
+		return e.refreshPon(fctx, ponID)
 	})
-	if err != nil {
+	var v any
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, false
+		}
+		v = res.Val
+	case <-ctx.Done():
+		// A deadline means the OLT is slow, so back off; a cancel says
+		// nothing about the device.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			e.mu.Lock()
+			e.ponFailUntil[ponID] = time.Now().Add(defaultFailCooldown)
+			e.mu.Unlock()
+		}
 		return nil, false
 	}
 	return clonePonRows(v.(map[int]httpOnuRow)), true
