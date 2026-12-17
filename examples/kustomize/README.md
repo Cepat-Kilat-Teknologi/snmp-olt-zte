@@ -55,7 +55,7 @@ environment the service refuses to start without `API_KEY` or `API_USERS`.
 The Redis deployment reads `REDIS_PASSWORD` from the same Secret as its
 `requirepass`, so the application and Redis always agree on the password.
 
-The image is pinned to `cepatkilatteknologi/snmp-olt-zte:3.5.3`. The same image
+The image is pinned to `cepatkilatteknologi/snmp-olt-zte:3.6.0`. The same image
 is published at `ghcr.io/cepat-kilat-teknologi/snmp-olt-zte`.
 
 ## Quick Start
