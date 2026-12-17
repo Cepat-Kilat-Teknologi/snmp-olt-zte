@@ -378,3 +378,22 @@ func TestGPONDriver_FetchOccupiedOnuIDs_UnparsedNameFailsSafe(t *testing.T) {
 		t.Fatalf("expected error for unparsed ONU name, got ids=%v", ids)
 	}
 }
+
+func TestResolveOLTLocation(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  *config.Config
+		want string
+	}{
+		{"nil config defaults to Jakarta", nil, "Asia/Jakarta"},
+		{"configured zone", &config.Config{OltCfg: config.OltConfig{Timezone: " Asia/Makassar "}}, "Asia/Makassar"},
+		{"invalid zone falls back to UTC", &config.Config{OltCfg: config.OltConfig{Timezone: "Not/AZone"}}, "UTC"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := resolveOLTLocation(tt.cfg).String(); got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
@@ -664,5 +666,25 @@ func TestHTTPEnricher_FirstCallerCancelDoesNotFailWaiters(t *testing.T) {
 	close(release)
 	if ok := <-second; !ok {
 		t.Fatal("waiter must still get rows after the first caller canceled")
+	}
+}
+
+func TestReadCappedBody(t *testing.T) {
+	tests := []struct {
+		name    string
+		r       func() io.Reader
+		wantErr bool
+	}{
+		{"within cap", func() io.Reader { return strings.NewReader("ok") }, false},
+		{"over cap", func() io.Reader { return strings.NewReader(strings.Repeat("x", maxHTTPResponseBytes+1)) }, true},
+		{"read error", func() io.Reader { return iotest.ErrReader(errors.New("boom")) }, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := readCappedBody(tt.r())
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
 	}
 }

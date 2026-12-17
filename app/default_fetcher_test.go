@@ -29,3 +29,22 @@ func TestDefaultOLTFetcher_ForSource_UnmatchedSource(t *testing.T) {
 		}
 	})
 }
+
+func TestUnknownSourceFetcher_AllMethodsReturnConfigError(t *testing.T) {
+	f := unknownSourceFetcher{}
+	ctx := context.Background()
+	calls := map[string]func() error{
+		"list": func() error {
+			_, err := f.GetByBoardIDAndPonID(ctx, 1, 1)
+			return err
+		},
+		"invalidate": func() error { return f.InvalidateONUCache(ctx, 1, 1, 1) },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			if err := call(); !errors.Is(err, errUnknownTrapSource) {
+				t.Fatalf("got %v, want errUnknownTrapSource", err)
+			}
+		})
+	}
+}
