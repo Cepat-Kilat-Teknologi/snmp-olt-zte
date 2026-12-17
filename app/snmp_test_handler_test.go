@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -12,10 +13,12 @@ import (
 	"testing"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/handler"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
+	"github.com/gosnmp/gosnmp"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -250,6 +253,11 @@ func TestSNMPTester_BlockedAddresses(t *testing.T) {
 		{"ipv4 broadcast", "255.255.255.255"},
 		{"ipv4-mapped broadcast", "::ffff:255.255.255.255"},
 		{"aws ipv6 metadata", "fd00:ec2::254"},
+		{"cgnat", "100.64.1.1"},
+		{"ietf protocol assignments", "192.0.0.8"},
+		{"nat64 embedded ipv4", "64:ff9b::a00:1"},
+		{"6to4 embedded ipv4", "2002:a00:1::1"},
+		{"teredo", "2001:0:4136:e378::1"},
 		{"scoped ipv6 address", "fd00::1%eth0"},
 		{"scoped link-local ipv6", "fe80::1%eth0"},
 	}
@@ -623,5 +631,117 @@ func TestDefaultSNMPProbe_ConnectError(t *testing.T) {
 	_, err := defaultSNMPProbe(context.Background(), "", 0, "")
 	if err == nil || !strings.Contains(err.Error(), "snmp connect") {
 		t.Fatalf("defaultSNMPProbe error = %v, want wrapped snmp connect error", err)
+	}
+}
+
+// scriptedSNMPAgent answers GET requests on loopback. reply maps a requested
+// OID (no leading dot) to the PDU to return; a nil reply with empty=true sends
+// a response with no varbinds.
+func scriptedSNMPAgent(t *testing.T, reply func(oid string) (gosnmp.SnmpPDU, bool), empty bool) uint16 {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("udp: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	dec := &gosnmp.GoSNMP{Version: gosnmp.Version2c, Community: "public"}
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			req, err := dec.SnmpDecodePacket(buf[:n])
+			if err != nil {
+				continue
+			}
+			resp := &gosnmp.SnmpPacket{
+				Version:   gosnmp.Version2c,
+				Community: "public",
+				PDUType:   gosnmp.GetResponse,
+				RequestID: req.RequestID,
+			}
+			if !empty {
+				for _, v := range req.Variables {
+					pdu, ok := reply(strings.TrimPrefix(v.Name, "."))
+					if !ok {
+						pdu = gosnmp.SnmpPDU{Type: gosnmp.NoSuchObject}
+					}
+					pdu.Name = v.Name
+					resp.Variables = append(resp.Variables, pdu)
+				}
+			}
+			out, err := resp.MarshalMsg()
+			if err != nil {
+				continue
+			}
+			_, _ = pc.WriteTo(out, addr)
+		}
+	}()
+	return uint16(pc.LocalAddr().(*net.UDPAddr).Port)
+}
+
+func TestDefaultSNMPProbeDetails_Detection(t *testing.T) {
+	t.Setenv("SNMP_TIMEOUT_SECONDS", "1")
+	t.Setenv("SNMP_RETRIES", "0")
+
+	oidVal := func(v string) gosnmp.SnmpPDU {
+		return gosnmp.SnmpPDU{Type: gosnmp.ObjectIdentifier, Value: v}
+	}
+	str := func(v string) gosnmp.SnmpPDU {
+		return gosnmp.SnmpPDU{Type: gosnmp.OctetString, Value: []byte(v)}
+	}
+	ticks := gosnmp.SnmpPDU{Type: gosnmp.TimeTicks, Value: uint32(12345)}
+
+	tests := []struct {
+		name       string
+		sysObject  string
+		sysDescr   string
+		model      string
+		hiosoSig   string
+		wantVendor string
+		wantOK     bool
+	}{
+		{"nscrtv resolved to cdata epon by model", ".1.3.6.1.4.1.17409.1", "OLT", "FD1104S-B1", "", config.VendorCDataEPON, true},
+		{"nscrtv model probe unavailable keeps hsgq", ".1.3.6.1.4.1.17409.1", "OLT", "", "", config.VendorHSGQEPON, true},
+		{"unknown enterprise resolved to hioso by signature", ".1.3.6.1.4.1.99999.1", "generic", "", "HA7302 v1", config.VendorHiOSO, true},
+		{"unknown enterprise without signature stays unsupported", ".1.3.6.1.4.1.99999.1", "generic", "", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port := scriptedSNMPAgent(t, func(oid string) (gosnmp.SnmpPDU, bool) {
+				switch oid {
+				case "1.3.6.1.2.1.1.3.0":
+					return ticks, true
+				case "1.3.6.1.2.1.1.2.0":
+					return oidVal(tt.sysObject), true
+				case "1.3.6.1.2.1.1.1.0":
+					return str(tt.sysDescr), true
+				case driver.OIDCDataModel:
+					return str(tt.model), tt.model != ""
+				case driver.OIDHiOSOFirmwareSig:
+					return str(tt.hiosoSig), tt.hiosoSig != ""
+				}
+				return gosnmp.SnmpPDU{}, false
+			}, false)
+			d, err := defaultSNMPProbeDetails(context.Background(), "127.0.0.1", port, "public")
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			if d.VendorSupported != tt.wantOK || (tt.wantOK && d.DetectedVendor != tt.wantVendor) {
+				t.Fatalf("vendor=%q supported=%v, want %q/%v", d.DetectedVendor, d.VendorSupported, tt.wantVendor, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestDefaultSNMPProbeDetails_EmptyResponse(t *testing.T) {
+	t.Setenv("SNMP_TIMEOUT_SECONDS", "1")
+	t.Setenv("SNMP_RETRIES", "0")
+	port := scriptedSNMPAgent(t, nil, true)
+	_, err := defaultSNMPProbeDetails(context.Background(), "127.0.0.1", port, "public")
+	if err == nil || !strings.Contains(err.Error(), "empty response") {
+		t.Fatalf("error = %v, want empty response", err)
 	}
 }

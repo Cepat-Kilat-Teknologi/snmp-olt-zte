@@ -1,6 +1,6 @@
 # Kustomize Deployment Examples
 
-Kustomize manifests for deploying the SNMP OLT ZTE C320/C300 monitoring application to Kubernetes.
+Kustomize manifests for deploying the `snmp-olt-zte` multi-vendor OLT monitoring service (ZTE, HSGQ, HiOSO/HISFOCUS/Joelink, and C-Data) to Kubernetes.
 
 ## Directory Structure
 
@@ -35,7 +35,7 @@ Before deploying, update the following values:
 
 ### ConfigMap (`base/configmap.yaml`)
 
-- `SNMP_HOST`: IP address of your ZTE C320 or C300 OLT
+- `SNMP_HOST`: IP address of your OLT device (or use `OLTS` / `OLTS_FILE` for multi-OLT)
 - `TRAP_WEBHOOK_URL`: Webhook URL for trap and power monitor notifications
 - `CORS_ALLOWED_ORIGINS`: the base value `*` suits a trial only; set your own origins
 

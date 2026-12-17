@@ -222,12 +222,17 @@ func batchCategory(sev Severity, events []model.TrapEvent) string {
 	return "Event"
 }
 
+func hasDisplayValue(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return trimmed != "" && trimmed != "N/A"
+}
+
 func formatLastOnline(event model.TrapEvent) string {
 	raw := event.LastOnline
-	if raw == "" {
+	if !hasDisplayValue(raw) {
 		raw = event.LastOffline
 	}
-	if raw == "" {
+	if !hasDisplayValue(raw) {
 		return formatTimestampWIB(event.Timestamp)
 	}
 	// Convert "2026-04-20 22:32:57" → "20-04-2026/22:32:57"

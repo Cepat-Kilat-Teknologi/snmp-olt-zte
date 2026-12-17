@@ -9,11 +9,14 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver"
 	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/errors"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/snmp"
+	"github.com/gosnmp/gosnmp"
 	"go.uber.org/zap"
 )
 
@@ -23,6 +26,17 @@ var (
 	ipv4Broadcast   = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 	ipv4ThisNetwork = netip.MustParsePrefix("0.0.0.0/8")
 	awsIPv6Metadata = netip.MustParseAddr("fd00:ec2::254")
+
+	// deniedPrefixes are ranges that are never an OLT management address:
+	// carrier-grade NAT, IETF protocol assignments, and IPv6 transition
+	// prefixes that can embed an arbitrary IPv4 target.
+	deniedPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("2002::/16"),
+		netip.MustParsePrefix("2001::/32"),
+	}
 )
 
 // hostResolver resolves hostnames to IP addresses. *net.Resolver implements it.
@@ -34,12 +48,23 @@ type hostResolver interface {
 // address and returns the formatted sysUpTime string.
 type snmpProbeFunc func(ctx context.Context, ip string, port uint16, community string) (string, error)
 
+type snmpProbeDetails struct {
+	SysUpTime       string
+	SysObjectID     string
+	SysDescr        string
+	DetectedVendor  string
+	VendorSupported bool
+}
+
+type snmpProbeDetailsFunc func(ctx context.Context, ip string, port uint16, community string) (snmpProbeDetails, error)
+
 // snmpTester handles POST /api/v1/test with SSRF validation and injectable
 // resolution and probing dependencies.
 type snmpTester struct {
 	allowedCIDRs []netip.Prefix
 	resolver     hostResolver
 	probe        snmpProbeFunc
+	probeDetails snmpProbeDetailsFunc
 }
 
 func newSNMPTester(allowedCIDRs []netip.Prefix) *snmpTester {
@@ -51,26 +76,74 @@ func newSNMPTester(allowedCIDRs []netip.Prefix) *snmpTester {
 	return &snmpTester{
 		allowedCIDRs: cidrs,
 		resolver:     net.DefaultResolver,
-		probe:        defaultSNMPProbe,
+		probeDetails: defaultSNMPProbeDetails,
 	}
 }
 
 func defaultSNMPProbe(ctx context.Context, ip string, port uint16, community string) (string, error) {
+	d, err := defaultSNMPProbeDetails(ctx, ip, port, community)
+	if err != nil {
+		return "", err
+	}
+	return d.SysUpTime, nil
+}
+
+func defaultSNMPProbeDetails(ctx context.Context, ip string, port uint16, community string) (snmpProbeDetails, error) {
 	client, err := snmp.SetupSnmpConnectionWith(ip, port, community)
 	if err != nil {
-		return "", fmt.Errorf("snmp connect: %w", err)
+		return snmpProbeDetails{}, fmt.Errorf("snmp connect: %w", err)
 	}
 	defer func() { _ = client.Conn.Close() }()
 	client.Context = ctx
 
-	res, err := client.Get([]string{"1.3.6.1.2.1.1.3.0"})
+	res, err := client.Get([]string{
+		"1.3.6.1.2.1.1.3.0", // sysUpTime.0
+		"1.3.6.1.2.1.1.2.0", // sysObjectID.0
+		"1.3.6.1.2.1.1.1.0", // sysDescr.0
+	})
 	if err != nil {
-		return "", fmt.Errorf("snmp get sysUpTime: %w", err)
+		return snmpProbeDetails{}, fmt.Errorf("snmp get sysUpTime: %w", err)
 	}
 	if res == nil || len(res.Variables) == 0 {
-		return "", fmt.Errorf("snmp get sysUpTime: empty response")
+		return snmpProbeDetails{}, fmt.Errorf("snmp get sysUpTime: empty response")
 	}
-	return fmt.Sprintf("%v", res.Variables[0].Value), nil
+
+	details := snmpProbeDetails{
+		SysUpTime: fmt.Sprintf("%v", res.Variables[0].Value),
+	}
+	if len(res.Variables) >= 3 {
+		details.SysDescr = driver.PDUString(res.Variables[2].Value)
+	}
+	if len(res.Variables) >= 2 {
+		details.SysObjectID = driver.PDUString(res.Variables[1].Value)
+		vendor, mibProfile, supported := driver.DetectVendorFromSysInfo(details.SysObjectID, details.SysDescr)
+		details.DetectedVendor = vendor
+		details.VendorSupported = supported
+		if vendor == config.VendorHSGQEPON && mibProfile == config.MIBProfileNSCRTV {
+			if mdlRes, mdlErr := client.Get([]string{driver.OIDCDataModel}); mdlErr == nil &&
+				mdlRes != nil && len(mdlRes.Variables) > 0 &&
+				mdlRes.Variables[0].Type != gosnmp.NoSuchObject &&
+				mdlRes.Variables[0].Type != gosnmp.NoSuchInstance {
+				if mdl := driver.PDUString(mdlRes.Variables[0].Value); mdl != "" {
+					if v2, _, ok2 := driver.DetectVendorFromSysInfo(details.SysObjectID, mdl); ok2 && v2 != vendor {
+						details.DetectedVendor = v2
+						details.VendorSupported = true
+					}
+				}
+			}
+		}
+	}
+	if !details.VendorSupported {
+		if sigRes, sigErr := client.Get([]string{driver.OIDHiOSOFirmwareSig}); sigErr == nil &&
+			sigRes != nil && len(sigRes.Variables) > 0 &&
+			sigRes.Variables[0].Type != gosnmp.NoSuchObject &&
+			sigRes.Variables[0].Type != gosnmp.NoSuchInstance &&
+			driver.PDUString(sigRes.Variables[0].Value) != "" {
+			details.DetectedVendor = config.VendorHiOSO
+			details.VendorSupported = true
+		}
+	}
+	return details, nil
 }
 
 // ServeHTTP performs a read-only SNMP probe (sysUpTime GET) against a target
@@ -120,21 +193,44 @@ func (t *snmpTester) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sysUpTime, err := t.probe(r.Context(), targetIP, port, b.Community)
-	if err != nil {
+	var (
+		details  snmpProbeDetails
+		probeErr error
+	)
+	if t.probe != nil {
+		details.SysUpTime, probeErr = t.probe(r.Context(), targetIP, port, b.Community)
+	} else {
+		details, probeErr = t.probeDetails(r.Context(), targetIP, port, b.Community)
+	}
+	if probeErr != nil {
 		log := logger.WithRequestID(r.Context())
 		log.Warn("snmp_test_failed",
 			zap.String("target_ip", targetIP),
 			zap.Uint16("port", port),
-			zap.Error(err),
+			zap.Error(probeErr),
 		)
 		writeJSONStatus(w, http.StatusBadGateway, map[string]string{"message": snmpTestGenericFailureMsg})
 		return
 	}
 
+	data := map[string]any{
+		"ok":        true,
+		"sysUpTime": details.SysUpTime,
+	}
+	if details.SysObjectID != "" {
+		data["sysObjectID"] = details.SysObjectID
+	}
+	if details.SysDescr != "" {
+		data["sysDescr"] = details.SysDescr
+	}
+	if details.DetectedVendor != "" {
+		data["detected_vendor"] = details.DetectedVendor
+		data["vendor_supported"] = details.VendorSupported
+	}
+
 	writeJSONStatus(w, http.StatusOK, map[string]any{
 		"code": 200, "status": "success",
-		"data": map[string]any{"ok": true, "sysUpTime": sysUpTime},
+		"data": data,
 	})
 }
 
@@ -191,6 +287,11 @@ func validateSNMPTestAddr(addr netip.Addr, allowedCIDRs []netip.Prefix) error {
 		return fmt.Errorf("broadcast address %s is not allowed", a)
 	case a == awsIPv6Metadata:
 		return fmt.Errorf("metadata address %s is not allowed", a)
+	}
+	for _, p := range deniedPrefixes {
+		if p.Contains(a) {
+			return fmt.Errorf("address %s in reserved range %s is not allowed", a, p)
+		}
 	}
 
 	if len(allowedCIDRs) > 0 {

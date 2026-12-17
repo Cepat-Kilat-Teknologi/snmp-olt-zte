@@ -227,6 +227,7 @@ func (a *App) Start(ctx context.Context) error {
 				Source:        cfg.SnmpCfg.IP,
 				Boards:        cfg.Boards,
 				PonsPerBoard:  cfg.PonsPerBoard,
+				Targets:       reg.PowerMonitorTargets,
 			}, defaultUsecase, trap.ActiveWebhook())
 			if batcher != nil {
 				powerMonitor.SetBatcher(batcher)

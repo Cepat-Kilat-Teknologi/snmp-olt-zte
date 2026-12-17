@@ -1,6 +1,6 @@
 # snmp-olt-zte Helm Chart
 
-Helm chart for deploying the SNMP OLT ZTE C320/C300 monitoring application on Kubernetes.
+Helm chart for deploying the `snmp-olt-zte` multi-vendor OLT monitoring service (ZTE, HSGQ, HiOSO/HISFOCUS/Joelink, and C-Data) on Kubernetes.
 
 ## Prerequisites
 

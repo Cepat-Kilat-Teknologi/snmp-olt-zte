@@ -3,6 +3,7 @@ package trap
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -18,6 +19,14 @@ type ONUListFetcher interface {
 	GetByBoardIDAndPonID(ctx context.Context, boardID, ponID int) ([]model.ONUInfoPerBoard, error)
 }
 
+// PowerMonitorTarget describes a single OLT to be scanned by PowerMonitor.
+type PowerMonitorTarget struct {
+	ID        string
+	Source    string
+	BoardPons map[int]int
+	Fetcher   ONUListFetcher
+}
+
 // PowerMonitorConfig holds configuration for the power monitor
 type PowerMonitorConfig struct {
 	Interval      time.Duration
@@ -28,6 +37,7 @@ type PowerMonitorConfig struct {
 	Source        string  // OLT IP for event source field
 	Boards        []int   // physical GPON slots to scan (C320 -> {1,2}, C300 -> e.g. {3,5}); empty = {1,2}
 	PonsPerBoard  int     // PON ports per card to scan; <1 = 16
+	Targets       func() []PowerMonitorTarget
 }
 
 // PowerMonitor periodically checks ONU RX power levels and sends alerts
@@ -159,66 +169,40 @@ func (pm *PowerMonitor) scan() {
 	defer cancel()
 
 	logger.Debug("power_monitor_scanning_all_pons")
-
-	// Scan the configured GPON slots/PONs. Falls back to the legacy C320 grid
-	// ({1,2} x 16) when not configured, so existing setups are unaffected.
-	boards := pm.config.Boards
-	if len(boards) == 0 {
-		boards = []int{1, 2}
-	}
-	ponsPerBoard := pm.config.PonsPerBoard
-	if ponsPerBoard < 1 {
-		ponsPerBoard = 16
-	}
+	pm.pruneAlerted()
 
 	alertCount := 0
-	for _, boardID := range boards {
-		for ponID := 1; ponID <= ponsPerBoard; ponID++ {
-			onus, err := pm.fetcher.GetByBoardIDAndPonID(ctx, boardID, ponID)
-			if err != nil {
-				continue // skip PONs that fail (may not have ONUs)
+	if pm.config.Targets != nil {
+		for _, target := range pm.config.Targets() {
+			if target.Fetcher == nil || len(target.BoardPons) == 0 {
+				continue
 			}
-
-			for _, onu := range onus {
-				if onu.RXPower == "" {
-					continue
+			slots := make([]int, 0, len(target.BoardPons))
+			for s := range target.BoardPons {
+				slots = append(slots, s)
+			}
+			sort.Ints(slots)
+			for _, boardID := range slots {
+				maxPon := target.BoardPons[boardID]
+				for ponID := 1; ponID <= maxPon; ponID++ {
+					alertCount += pm.scanBoardPon(ctx, target.ID, target.Source, target.Fetcher, boardID, ponID)
 				}
-
-				power, err := strconv.ParseFloat(onu.RXPower, 64)
-				if err != nil {
-					continue
-				}
-
-				alertKey := fmt.Sprintf("%d-%d-%d", boardID, ponID, onu.ID)
-
-				// Check high power (overload)
-				if power > pm.config.HighThreshold {
-					if pm.shouldAlert(alertKey) {
-						pm.sendAlert(onu, "HighRxPower", fmt.Sprintf(
-							"ONU %d/%d/%d RX Power %.2f dBm exceeds high threshold %.1f dBm (overload risk)",
-							boardID, ponID, onu.ID, power, pm.config.HighThreshold,
-						))
-						alertCount++
-					}
-					continue
-				}
-
-				// Check low power (weak signal, approaching LOS)
-				if power < pm.config.LowThreshold {
-					if pm.shouldAlert(alertKey) {
-						pm.sendAlert(onu, "LowRxPower", fmt.Sprintf(
-							"ONU %d/%d/%d RX Power %.2f dBm below low threshold %.1f dBm (weak signal)",
-							boardID, ponID, onu.ID, power, pm.config.LowThreshold,
-						))
-						alertCount++
-					}
-					continue
-				}
-
-				// Power is normal — clear alert state
-				pm.mu.Lock()
-				delete(pm.alerted, alertKey)
-				pm.mu.Unlock()
+			}
+		}
+	} else {
+		// Scan the configured GPON slots/PONs. Falls back to the legacy C320 grid
+		// ({1,2} x 16) when not configured, so existing setups are unaffected.
+		boards := pm.config.Boards
+		if len(boards) == 0 {
+			boards = []int{1, 2}
+		}
+		ponsPerBoard := pm.config.PonsPerBoard
+		if ponsPerBoard < 1 {
+			ponsPerBoard = 16
+		}
+		for _, boardID := range boards {
+			for ponID := 1; ponID <= ponsPerBoard; ponID++ {
+				alertCount += pm.scanBoardPon(ctx, "", pm.config.Source, pm.fetcher, boardID, ponID)
 			}
 		}
 	}
@@ -230,13 +214,79 @@ func (pm *PowerMonitor) scan() {
 	}
 }
 
+func (pm *PowerMonitor) scanBoardPon(ctx context.Context, targetID, source string, fetcher ONUListFetcher, boardID, ponID int) int {
+	onus, err := fetcher.GetByBoardIDAndPonID(ctx, boardID, ponID)
+	if err != nil {
+		return 0
+	}
+
+	alerts := 0
+	for _, onu := range onus {
+		if onu.RXPower == "" {
+			continue
+		}
+
+		power, err := strconv.ParseFloat(onu.RXPower, 64)
+		if err != nil {
+			continue
+		}
+
+		alertKey := fmt.Sprintf("%d-%d-%d", boardID, ponID, onu.ID)
+		if targetID != "" {
+			alertKey = targetID + "-" + alertKey
+		}
+
+		if power > pm.config.HighThreshold {
+			if pm.shouldAlert(alertKey) {
+				pm.sendAlertWithSource(source, onu, "HighRxPower", fmt.Sprintf(
+					"ONU %d/%d/%d RX Power %.2f dBm exceeds high threshold %.1f dBm (overload risk)",
+					boardID, ponID, onu.ID, power, pm.config.HighThreshold,
+				))
+				alerts++
+			}
+			continue
+		}
+
+		if power < pm.config.LowThreshold {
+			if pm.shouldAlert(alertKey) {
+				pm.sendAlertWithSource(source, onu, "LowRxPower", fmt.Sprintf(
+					"ONU %d/%d/%d RX Power %.2f dBm below low threshold %.1f dBm (weak signal)",
+					boardID, ponID, onu.ID, power, pm.config.LowThreshold,
+				))
+				alerts++
+			}
+			continue
+		}
+
+		pm.mu.Lock()
+		delete(pm.alerted, alertKey)
+		pm.mu.Unlock()
+	}
+	return alerts
+}
+
+// alertDedupeWindow is how long an ONU stays silenced after an alert.
+const alertDedupeWindow = 30 * time.Minute
+
+// pruneAlerted drops entries older than the dedupe window so the map cannot
+// grow without bound as ONUs come and go.
+func (pm *PowerMonitor) pruneAlerted() {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	for k, t := range pm.alerted {
+		if time.Since(t) >= alertDedupeWindow {
+			delete(pm.alerted, k)
+		}
+	}
+}
+
 // shouldAlert checks if we should send an alert (avoid spamming same ONU)
 // Only alert once per 30 minutes per ONU
 func (pm *PowerMonitor) shouldAlert(key string) bool {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	if lastAlert, exists := pm.alerted[key]; exists {
-		if time.Since(lastAlert) < 30*time.Minute {
+		if time.Since(lastAlert) < alertDedupeWindow {
 			return false
 		}
 	}
@@ -244,11 +294,14 @@ func (pm *PowerMonitor) shouldAlert(key string) bool {
 	return true
 }
 
-// sendAlert creates a TrapEvent and sends via webhook
-func (pm *PowerMonitor) sendAlert(onu model.ONUInfoPerBoard, eventType, description string) {
+// sendAlertWithSource creates a TrapEvent and sends via webhook
+func (pm *PowerMonitor) sendAlertWithSource(source string, onu model.ONUInfoPerBoard, eventType, description string) {
+	if source == "" {
+		source = pm.config.Source
+	}
 	event := model.TrapEvent{
 		Timestamp:    time.Now(),
-		Source:       pm.config.Source,
+		Source:       source,
 		Board:        onu.Board,
 		PON:          onu.PON,
 		OnuID:        onu.ID,

@@ -10,8 +10,14 @@ import (
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver"
+	_ "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver/cdata"
+	_ "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver/hioso"
+	_ "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver/hsgq"
+	_ "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver/zte"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/handler"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/repository"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/trap"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/usecase"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/snmp"
@@ -27,12 +33,14 @@ const defaultPollInterval = 30 * time.Second
 // board/pon validation and per-tenant auth. Exported so routes.go can read its
 // fields through the registry.
 type OLTEntry struct {
-	OLT       config.OLTRuntimeConfig
-	Repo      repository.SnmpRepositoryInterface
-	UC        usecase.OnuUseCaseInterface
-	Handler   *handler.OnuHandler
-	BoardPons map[int]int // physical slot -> PON count (used by ValidateBoardPonParams)
-	UserID    int         // owner tenant id (used by RequireOLTOwner)
+	OLT          config.OLTRuntimeConfig
+	Vendor       string
+	MaxOnuPerPon int
+	Repo         repository.SnmpRepositoryInterface
+	UC           usecase.OnuUseCaseInterface
+	Handler      *handler.OnuHandler
+	BoardPons    map[int]int // physical slot -> PON count (used by ValidateBoardPonParams)
+	UserID       int         // owner tenant id (used by RequireOLTOwner)
 
 	// Lifecycle of background work bound to this entry (see GoForEach). It is
 	// shared by the copies Reconcile makes on a metadata-only update, and it
@@ -68,11 +76,14 @@ func (e *OLTEntry) lifecycle() *entryLifecycle {
 // stacks. It replaces the static []oltRoute built at startup: new OLTs appear,
 // changed OLTs reconnect, and removed OLTs clean up — all without a restart.
 type OLTRegistry struct {
-	mu         sync.RWMutex
-	entries    map[string]*OLTEntry
-	defaultOLT string
-	cfg        *config.Config
-	redisRepo  repository.OnuRedisRepositoryInterface
+	// reconcileMu serializes Reconcile calls so the unlocked build phase
+	// cannot interleave with another reconcile.
+	reconcileMu sync.Mutex
+	mu          sync.RWMutex
+	entries     map[string]*OLTEntry
+	defaultOLT  string
+	cfg         *config.Config
+	redisRepo   repository.OnuRedisRepositoryInterface
 }
 
 // NewOLTRegistry creates an empty registry. Call Reconcile to populate it with
@@ -103,8 +114,14 @@ func (reg *OLTRegistry) GetDefault() (*OLTEntry, bool) {
 	if e, ok := reg.entries[reg.defaultOLT]; ok {
 		return e, true
 	}
-	// Fallback: return any entry (deterministic: sorted by ID).
-	for _, e := range reg.entries {
+	// Fallback: lowest ID, so the choice is stable across calls.
+	var first string
+	for id := range reg.entries {
+		if first == "" || id < first {
+			first = id
+		}
+	}
+	if e, ok := reg.entries[first]; ok {
 		return e, true
 	}
 	return nil, false
@@ -157,6 +174,50 @@ func (reg *OLTRegistry) Hosts() []string {
 	return hosts
 }
 
+// GetByHost returns the unique OLTEntry whose Host matches host. If multiple
+// OLTs share one NAT/gateway IP, it returns (nil, false) so callers fall back
+// cleanly without routing to the wrong device.
+func (reg *OLTRegistry) GetByHost(host string) (*OLTEntry, bool) {
+	target := strings.TrimSpace(host)
+	if target == "" {
+		return nil, false
+	}
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	var matched *OLTEntry
+	for _, e := range reg.entries {
+		if strings.TrimSpace(e.OLT.Host) == target {
+			if matched != nil {
+				return nil, false
+			}
+			matched = e
+		}
+	}
+	return matched, matched != nil
+}
+
+// PowerMonitorTargets returns a snapshot of all registered OLTs for multi-OLT
+// RX power monitoring, sorted deterministically by OLT ID.
+func (reg *OLTRegistry) PowerMonitorTargets() []trap.PowerMonitorTarget {
+	ids := reg.List()
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	targets := make([]trap.PowerMonitorTarget, 0, len(ids))
+	for _, id := range ids {
+		e, ok := reg.entries[id]
+		if !ok || e.UC == nil {
+			continue
+		}
+		targets = append(targets, trap.PowerMonitorTarget{
+			ID:        id,
+			Source:    e.OLT.Host,
+			BoardPons: e.BoardPons,
+			Fetcher:   e.UC,
+		})
+	}
+	return targets
+}
+
 // Reconcile compares the current registry against newOLTs and performs the
 // minimum set of add/remove/update operations to converge. It is the core diff
 // engine called both at startup (from the initial config) and on every poll tick.
@@ -172,43 +233,67 @@ func (reg *OLTRegistry) Reconcile(newOLTs []config.OLTRuntimeConfig) {
 		incoming[o.ID] = o
 	}
 
+	reg.reconcileMu.Lock()
+	defer reg.reconcileMu.Unlock()
+
+	// Build phase: SNMP setup and auto-detection can take seconds, so new
+	// stacks are built without holding reg.mu. Readers keep using the old
+	// entries meanwhile.
+	reg.mu.RLock()
+	current := make(map[string]*OLTEntry, len(reg.entries))
+	for id, e := range reg.entries {
+		current[id] = e
+	}
+	reg.mu.RUnlock()
+
+	built := make(map[string]*OLTEntry)
+	for _, o := range newOLTs {
+		existing, exists := current[o.ID]
+		if exists && oltChangeKey(existing.OLT) == oltChangeKey(o) {
+			continue
+		}
+		if exists {
+			logger.Info("olt_updated",
+				zap.String("olt_id", o.ID),
+				zap.String("old_host", existing.OLT.Host),
+				zap.String("new_host", o.Host))
+		}
+		entry, err := reg.buildEntry(o)
+		if err != nil {
+			event := "olt_add_failed"
+			if exists {
+				event = "olt_update_failed"
+			}
+			logger.Error(event,
+				zap.String("olt_id", o.ID),
+				zap.String("host", o.Host),
+				zap.Error(err))
+			continue
+		}
+		built[o.ID] = entry
+	}
+
+	// Swap phase: short critical section. A failed rebuild leaves the old
+	// entry in place.
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 
-	// Remove OLTs no longer in the incoming set.
 	for id, entry := range reg.entries {
 		if _, exists := incoming[id]; !exists {
 			reg.removeOLTLocked(id, entry)
 		}
 	}
 
-	// Add or update OLTs from the incoming set.
 	for _, o := range newOLTs {
 		existing, exists := reg.entries[o.ID]
-		if !exists {
-			// New OLT — create full stack.
-			if err := reg.addOLTLocked(o); err != nil {
-				logger.Error("olt_add_failed",
-					zap.String("olt_id", o.ID),
-					zap.String("host", o.Host),
-					zap.Error(err))
+		if fresh, ok := built[o.ID]; ok {
+			if exists {
+				retireEntry(existing)
 			}
+			reg.entries[o.ID] = fresh
 			continue
 		}
-
-		// Existing OLT — check if connection params changed.
-		if oltChangeKey(existing.OLT) != oltChangeKey(o) {
-			// Connection-relevant fields changed → full rebuild.
-			logger.Info("olt_updated",
-				zap.String("olt_id", o.ID),
-				zap.String("old_host", existing.OLT.Host),
-				zap.String("new_host", o.Host))
-			reg.removeOLTLocked(o.ID, existing)
-			if err := reg.addOLTLocked(o); err != nil {
-				logger.Error("olt_update_failed",
-					zap.String("olt_id", o.ID),
-					zap.Error(err))
-			}
+		if !exists {
 			continue
 		}
 
@@ -216,53 +301,161 @@ func (reg *OLTRegistry) Reconcile(newOLTs []config.OLTRuntimeConfig) {
 		// changed in the OLT registry) without reconnecting. The entry is
 		// replaced by an updated copy rather than mutated, because request
 		// handlers read entries without holding reg.mu. The copy keeps the
-		// same SNMP stack and lifecycle.
+		// same SNMP stack and lifecycle. A failed rebuild also lands here and
+		// keeps the old stack.
+		if oltChangeKey(existing.OLT) != oltChangeKey(o) {
+			continue
+		}
 		reg.entries[o.ID] = &OLTEntry{
-			OLT:       o,
-			Repo:      existing.Repo,
-			UC:        existing.UC,
-			Handler:   existing.Handler,
-			BoardPons: existing.BoardPons,
-			UserID:    o.UserID,
-			lc:        existing.lifecycle(),
+			OLT:          o,
+			Vendor:       existing.Vendor,
+			MaxOnuPerPon: existing.MaxOnuPerPon,
+			Repo:         existing.Repo,
+			UC:           existing.UC,
+			Handler:      existing.Handler,
+			BoardPons:    existing.BoardPons,
+			UserID:       o.UserID,
+			lc:           existing.lifecycle(),
 		}
 	}
 }
 
-// addOLTLocked creates the full per-OLT stack (SNMP conn → repo → usecase →
-// handler) and stores it in the registry. Caller must hold reg.mu write lock.
-func (reg *OLTRegistry) addOLTLocked(olt config.OLTRuntimeConfig) error {
+// detectVendorLive is a variable so tests can fake SNMP auto-detection.
+var detectVendorLive = driver.DetectVendorLive
+
+// buildEntry creates the full per-OLT stack (SNMP conn → repo → usecase →
+// handler) without touching the registry, so it can run outside reg.mu.
+func (reg *OLTRegistry) buildEntry(olt config.OLTRuntimeConfig) (*OLTEntry, error) {
+	// configured is what the registry source returned. Auto-detection may fill
+	// olt.MIBProfile below, but the entry keeps the configured value so that
+	// oltChangeKey compares like with like on the next Reconcile.
+	configured := olt
 	snmpConn, err := snmp.SetupSnmpConnectionWith(olt.Host, olt.Port, olt.Community)
 	if err != nil {
-		return fmt.Errorf("snmp connect %s:%d: %w", olt.Host, olt.Port, err)
+		return nil, fmt.Errorf("snmp connect %s:%d: %w", olt.Host, olt.Port, err)
 	}
 
 	snmpRepo := repository.NewPonRepositoryWithConcurrency(snmpConn, olt.MaxConcurrent, olt.UseWalk)
+
+	resolvedVendor := olt.Vendor
+	if resolvedVendor == "" {
+		resolvedVendor = config.VendorZTE
+	}
+	if resolvedVendor == config.VendorAuto {
+		detectCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		detected, mibProf, sysOID, detErr := detectVendorLive(detectCtx, snmpRepo)
+		cancel()
+		if detErr != nil {
+			snmpRepo.Close()
+			return nil, fmt.Errorf("auto-detect vendor %s:%d: %w", olt.Host, olt.Port, detErr)
+		}
+		resolvedVendor = detected
+		if olt.MIBProfile == "" && mibProf != "" {
+			olt.MIBProfile = mibProf
+		}
+		logger.Info("olt_vendor_autodetected",
+			zap.String("olt_id", olt.ID),
+			zap.String("sys_object_id", sysOID),
+			zap.String("vendor", resolvedVendor),
+			zap.String("mib_profile", olt.MIBProfile))
+	}
+
+	if len(reg.cfg.EnabledVendors) > 0 && !reg.cfg.EnabledVendors[resolvedVendor] {
+		snmpRepo.Close()
+		return nil, fmt.Errorf("vendor %q is disabled by ENABLED_VENDORS (olt=%s)", resolvedVendor, olt.ID)
+	}
 
 	cachePrefix := olt.ID
 	if olt.ID == reg.defaultOLT {
 		cachePrefix = "" // default OLT keeps unprefixed keys (back-compat)
 	}
-	uc := usecase.NewOnuUsecaseForOLT(snmpRepo, reg.redisRepo, reg.cfg.ForOLT(olt), cachePrefix)
+
+	var (
+		uc           usecase.OnuUseCaseInterface
+		maxOnuPerPon int
+	)
+	if resolvedVendor == config.VendorZTE {
+		uc = usecase.NewOnuUsecaseForOLT(snmpRepo, reg.redisRepo, reg.cfg.ForOLT(olt), cachePrefix)
+		maxOnuPerPon = olt.MaxOnuPerPon
+		if maxOnuPerPon <= 0 {
+			maxOnuPerPon = usecase.MaxOnuIDPerPon
+		}
+	} else {
+		oltForDriver := olt
+		oltForDriver.Vendor = resolvedVendor
+		switch resolvedVendor {
+		case config.VendorHSGQEPON:
+			if oltForDriver.MaxOnuPerPon <= 0 {
+				oltForDriver.MaxOnuPerPon = config.DefaultHSGQMaxOnuPerPon
+			}
+			if oltForDriver.RxScale <= 0 {
+				oltForDriver.RxScale = config.DefaultHSGQRxScale
+			}
+		case config.VendorHSGQGPON:
+			if oltForDriver.MaxOnuPerPon <= 0 {
+				oltForDriver.MaxOnuPerPon = config.DefaultHSGQGPONMaxOnuPerPon
+			}
+			if oltForDriver.RxScale <= 0 {
+				oltForDriver.RxScale = config.DefaultHSGQRxScale
+			}
+		case config.VendorHiOSO:
+			if oltForDriver.MaxOnuPerPon <= 0 {
+				oltForDriver.MaxOnuPerPon = config.DefaultHiOSOMaxOnuPerPon
+			}
+		case config.VendorCDataEPON:
+			if oltForDriver.MaxOnuPerPon <= 0 {
+				oltForDriver.MaxOnuPerPon = config.DefaultCDataEPONMaxOnuPerPon
+			}
+			if oltForDriver.RxScale <= 0 {
+				oltForDriver.RxScale = config.DefaultCDataRxScale
+			}
+		case config.VendorCDataGPON:
+			if oltForDriver.MaxOnuPerPon <= 0 {
+				oltForDriver.MaxOnuPerPon = config.DefaultCDataGPONMaxOnuPerPon
+			}
+			if oltForDriver.RxScale <= 0 {
+				oltForDriver.RxScale = config.DefaultCDataRxScale
+			}
+		case config.VendorZTEC600:
+			if oltForDriver.MaxOnuPerPon <= 0 {
+				oltForDriver.MaxOnuPerPon = config.DefaultZTEC600MaxOnuPerPon
+			}
+		case config.VendorZTEEPON:
+			if oltForDriver.MaxOnuPerPon <= 0 {
+				oltForDriver.MaxOnuPerPon = config.DefaultZTEEPONMaxOnuPerPon
+			}
+		}
+		drv, drvErr := driver.Build(resolvedVendor, snmpRepo, reg.cfg.ForOLT(oltForDriver), oltForDriver)
+		if drvErr != nil {
+			snmpRepo.Close()
+			return nil, fmt.Errorf("build driver %q (olt=%s): %w", resolvedVendor, olt.ID, drvErr)
+		}
+		uc = usecase.NewDriverUsecaseForOLT(drv, snmpRepo, reg.redisRepo, reg.cfg.ForOLT(oltForDriver), cachePrefix)
+		maxOnuPerPon = drv.MaxOnuPerPon()
+	}
+
 	h := handler.NewOnuHandler(uc)
 
-	reg.entries[olt.ID] = &OLTEntry{
-		OLT:       olt,
-		Repo:      snmpRepo,
-		UC:        uc,
-		Handler:   h,
-		BoardPons: olt.BoardPons,
-		UserID:    olt.UserID,
+	entry := &OLTEntry{
+		OLT:          configured,
+		Vendor:       resolvedVendor,
+		MaxOnuPerPon: maxOnuPerPon,
+		Repo:         snmpRepo,
+		UC:           uc,
+		Handler:      h,
+		BoardPons:    olt.BoardPons,
+		UserID:       olt.UserID,
 	}
 
 	logger.Info("olt_added",
 		zap.String("olt_id", olt.ID),
+		zap.String("vendor", resolvedVendor),
 		zap.String("host", olt.Host),
 		zap.Uint16("port", olt.Port),
 		zap.Ints("boards", olt.Boards),
 		zap.Bool("default", olt.ID == reg.defaultOLT))
 
-	return nil
+	return entry, nil
 }
 
 // removeOLTLocked deletes the entry from the registry and retires it: workers
@@ -420,6 +613,8 @@ func oltChangeKey(o config.OLTRuntimeConfig) string {
 	}
 	sort.Strings(boards)
 
-	return fmt.Sprintf("%s|%d|%s|%t|%s",
-		o.Host, o.Port, o.Community, o.UseWalk, strings.Join(boards, ","))
+	return fmt.Sprintf("%s|%d|%s|%t|%s|%s|%s|%d|%.2f|%s|%s|%s|%s|%t|%d|%d",
+		o.Host, o.Port, o.Community, o.UseWalk, strings.Join(boards, ","),
+		o.Vendor, o.MIBProfile, o.MaxOnuPerPon, o.RxScale,
+		o.HTTPURL, o.HTTPUser, o.HTTPPass, o.HTTPKey, o.HTTPInsecure, o.HTTPTimeoutSec, o.MaxConcurrent)
 }

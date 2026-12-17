@@ -7,7 +7,7 @@
 </picture>
 </h1>
 
-**REST API for monitoring ZTE C320 and C300 OLTs over SNMP**
+**REST API for monitoring ZTE (C300/C320/C600/C620 GPON & EPON), HSGQ, HiOSO, and C-Data OLTs over SNMP**
 
 [![ci](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/ci.yml/badge.svg)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/security/code-scanning)
@@ -40,7 +40,7 @@
 
 ## What it does
 
-Poll your ZTE OLTs over SNMP and get clean JSON back: ONU status, optical power, uptime and serial numbers for every board and PON. A Redis cache and a pooled SNMP client keep the OLT from being hammered, and a trap listener pushes alerts to your chat when an ONU drops.
+Poll your **ZTE** (C300/C320/C600/C620 GPON & EPON), **HSGQ** (EPON & GPON), **HiOSO / HISFOCUS / Joelink** (EPON), and **C-Data** (EPON & GPON) OLTs over SNMP and get clean JSON back: ONU status, optical power, uptime and serial numbers for every board and PON. A Redis cache and a pooled SNMP client keep the OLT from being hammered, and a trap listener pushes alerts to your chat when an ONU drops.
 
 | You want | You get |
 |----------|---------|
@@ -55,7 +55,7 @@ Poll your ZTE OLTs over SNMP and get clean JSON back: ONU status, optical power,
 | | Feature | Detail |
 |---|---------|--------|
 | :zap: | Fast reads | Redis cache with pre-warming, singleflight dedup, batched SNMP Get and BulkWalk |
-| :electric_plug: | One image, two models | ZTE C320 and C300 share one MIB tree; slots set with `OLT_BOARDS` |
+| :electric_plug: | Multi-vendor drivers | ZTE, HSGQ, HiOSO / HISFOCUS / Joelink, and C-Data (EPON & GPON) share one REST API contract ([docs/MULTI_VENDOR_OLT.md](docs/MULTI_VENDOR_OLT.md)) |
 | :office: | Multi-OLT | `OLTS`, `OLTS_FILE` or a live `REGISTRY_URL`; each OLT has its own pool, topology and cache namespace |
 | :lock: | Multi-tenant | `API_USERS` limits each key to its own OLTs (other OLTs answer 404) |
 | :bell: | Real-time alerts | Trap listener and RX power monitor (interval or cron) post to Discord, Slack, Telegram or a generic webhook |
@@ -95,7 +95,7 @@ Poll your ZTE OLTs over SNMP and get clean JSON back: ONU status, optical power,
 - Go 1.26+
 - Docker & Docker Compose
 - Task runner (`go install github.com/go-task/task/v3/cmd/task@latest`)
-- Access to a ZTE C320 or C300 OLT device (SNMP v2c)
+- Access to a supported OLT device (SNMP v2c)
 
 ### Quick Start
 ```shell
@@ -140,7 +140,7 @@ A slot not in `OLT_BOARDS`, or a `pon_id` beyond that card's count
 
 ### Multiple OLTs in one instance (`OLTS`)
 
-Set `OLTS` to a JSON array to manage many OLTs, any mix of C320/C300, from a
+Set `OLTS` to a JSON array to manage many OLTs, any mix of supported vendors/models, from a
 single instance:
 
 ```bash
@@ -167,6 +167,30 @@ OLTS_FILE=/etc/olt/olts.json
 
 Inline `OLTS` wins over `OLTS_FILE`. Loading is **fail-fast**: a set-but-unreadable
 or empty `OLTS_FILE` aborts startup rather than silently falling back to `SNMP_*`.
+
+### Multi-Vendor OLT Support
+
+All supported OLT families use the same `/api/v1/...` JSON contract (`internal/model/` and `internal/handler/` are unchanged, and no field returns `""`). Offline or sentinel optical readings (`65535`, `-1`, `0`, `-4000`, `"na"`) return `"N/A"` so `power_monitor.go` does not fire false alerts; see the [Field Availability & `"N/A"` Reference](docs/MULTI_VENDOR_OLT.md#41-field-availability--na-reference) for per-vendor MIB coverage. 1U pizza-box OLTs (HSGQ, HiOSO/HISFOCUS/Joelink, C-Data) always use `board/1` (`board/0` returns `400`).
+
+- **Guides**: [Multi-Vendor Hub](docs/MULTI_VENDOR_OLT.md) · [ZTE](docs/vendors/ZTE.md) · [HSGQ](docs/vendors/HSGQ.md) · [HiOSO / HISFOCUS / Joelink](docs/vendors/HIOSO.md) · [C-Data](docs/vendors/CDATA.md)
+- **Per-OLT `OLTS` fields**:
+  - `vendor`: `"zte"` (default), `"zte_c600"` (`c600`/`c620`), `"zte_epon"`, `"hsgq_epon"` (`hsgq`), `"hsgq_gpon"`, `"hioso"` (`hisfocus`/`joelink`), `"cdata_epon"` (`cdata`), `"cdata_gpon"`, or `"auto"`
+  - `mib_profile`: `"auto"` (default for HSGQ EPON), `"50224"` (HSGQ native), or `"17409"` (NSCRTV)
+  - `max_onu_per_pon`: `128` for GPON and HiOSO flat-LLID; `64` for EPON
+  - `rx_scale`: optical power divisor for HSGQ / C-Data (default `100`)
+  - `http_url`, `http_user`, `http_pass`, `http_key`, `http_insecure`, `http_timeout_seconds`: optional HSGQ web API enrichment (`/onu_allow_list` for EPON, `/ontinfo_table` for GPON)
+- **Single-OLT & allowlist env vars**: `OLT_VENDOR`, `OLT_MIB_PROFILE`, `OLT_MAX_ONU_PER_PON`, `OLT_RX_SCALE`, `OLT_HTTP_*`, and `ENABLED_VENDORS` (comma-separated allowlist; empty enables all drivers).
+
+```bash
+OLTS='[
+  {"id":"zte-c320","vendor":"zte","host":"192.0.2.10","port":161,"community":"monitoring_ro","boards":"1:16,2:16"},
+  {"id":"zte-c600","vendor":"zte_c600","host":"192.0.2.11","port":161,"community":"monitoring_ro","boards":"3:16,4:16"},
+  {"id":"hsgq-xe08","vendor":"hsgq_epon","host":"192.0.2.20","port":16101,"community":"monitoring_ro","boards":"1:8"},
+  {"id":"hioso-01","vendor":"hioso","host":"192.0.2.30","port":161,"community":"monitoring_ro","boards":"1:4"},
+  {"id":"cdata-fd1602s","vendor":"auto","host":"192.0.2.40","port":16101,"community":"monitoring_ro","boards":"1:2"}
+]'
+DEFAULT_OLT=zte-c320
+```
 
 ### Dynamic OLT registry (`REGISTRY_URL`)
 
@@ -468,7 +492,7 @@ A malformed entry fails startup. In Kubernetes, set it to the cluster pod CIDR.
 
 ## Ad-Hoc SNMP Probe (`POST /api/v1/test`)
 
-`POST /api/v1/test` lets an operator UI test SNMP reachability (`sysUpTime.0`) before saving an OLT.
+`POST /api/v1/test` lets an operator UI test SNMP reachability (`sysUpTime.0`) and auto-detect the OLT vendor (`sysObjectID.0` and `sysDescr.0`) before saving an OLT, returning `sysObjectID`, `sysDescr`, `detected_vendor`, and `vendor_supported` in the response.
 
 - **Authorization**: when `API_USERS` is configured, only `role: "admin"` principals are permitted (other principals receive `403 Forbidden`). Legacy single-key (`API_KEY`) and open modes are unchanged.
 - **SSRF protection**: the target host is resolved once and every resolved address is validated before dialing the validated IP directly. Loopback, unspecified, link-local unicast/multicast (including `169.254.169.254`), multicast, broadcast, `fd00:ec2::254`, and IPv4-mapped IPv6 equivalents are rejected with `400`. Private RFC1918 and ULA unicast targets remain allowed.
@@ -596,6 +620,7 @@ app/              HTTP server setup, routing, middleware chain
 config/           Environment-based configuration, OID generation
 internal/
   handler/        HTTP handlers with request ID correlation
+  driver/         Pluggable OLT drivers (ZTE C600/EPON, HSGQ, HiOSO, C-Data) & auto-detect
   middleware/     Auth, CORS, rate limiting, security headers, validation
   usecase/        Business logic, singleflight, caching strategy, cache pre-warming
   repository/     SNMP connection pool, Redis operations

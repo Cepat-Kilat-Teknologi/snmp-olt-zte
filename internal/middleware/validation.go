@@ -114,23 +114,34 @@ func ValidateBoardPonParams(boardPons map[int]int) func(http.Handler) http.Handl
 // ValidateOnuIDParam validates onu_id URL parameter,
 // ensuring it is a valid integer within the expected range (1-128).
 func ValidateOnuIDParam(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		onuID := chi.URLParam(r, "onu_id") // Get onu_id from URL
+	return ValidateOnuIDParamWithMax(128)(next)
+}
 
-		// Validate onu_id conversion to integer
-		onuIDInt, err := strconv.Atoi(onuID)
-		// Check if conversion failed or if onu_id is out of range (1-128)
-		if err != nil || onuIDInt < 1 || onuIDInt > 128 {
-			appErr := apperrors.NewValidationError(
-				"onu_id must be between 1 and 128",
-				map[string]interface{}{"received": onuID},
-			) // Create validation error
-			utils.HandleError(w, r, appErr) // Return error response
-			return
-		}
+// ValidateOnuIDParamWithMax validates onu_id against [1, maxOnuID].
+// If maxOnuID < 1, it defaults to 128.
+func ValidateOnuIDParamWithMax(maxOnuID int) func(http.Handler) http.Handler {
+	if maxOnuID < 1 {
+		maxOnuID = 128
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			onuID := chi.URLParam(r, "onu_id") // Get onu_id from URL
 
-		// Store validated value into context
-		ctx := context.WithValue(r.Context(), OnuIDKey, onuIDInt)
-		next.ServeHTTP(w, r.WithContext(ctx)) // Proceed with the updated context
-	})
+			// Validate onu_id conversion to integer
+			onuIDInt, err := strconv.Atoi(onuID)
+			// Check if conversion failed or if onu_id is out of range (1-maxOnuID)
+			if err != nil || onuIDInt < 1 || onuIDInt > maxOnuID {
+				appErr := apperrors.NewValidationError(
+					fmt.Sprintf("onu_id must be between 1 and %d", maxOnuID),
+					map[string]interface{}{"received": onuID},
+				) // Create validation error
+				utils.HandleError(w, r, appErr) // Return error response
+				return
+			}
+
+			// Store validated value into context
+			ctx := context.WithValue(r.Context(), OnuIDKey, onuIDInt)
+			next.ServeHTTP(w, r.WithContext(ctx)) // Proceed with the updated context
+		})
+	}
 }

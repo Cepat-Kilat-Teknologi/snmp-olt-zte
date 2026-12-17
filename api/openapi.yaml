@@ -6,12 +6,15 @@ info:
     Provides endpoints to query ONU status, optical power levels, serial numbers,
     and manage cache for board/PON combinations.
 
-    **Multi-OLT:** when the instance is configured with multiple OLTs (the `OLTS`
+    **Multi-OLT & Multi-Vendor:** when the instance is configured with multiple OLTs (the `OLTS`
     env var), every `/api/v1/board/...` path below is also available under
     `/api/v1/olt/{olt_id}/board/...`, where `{olt_id}` selects the target OLT.
+    Each OLT entry may optionally specify `"vendor"` (`"zte"` default, `"zte_c600"`, `"zte_epon"`, `"hsgq_epon"`, `"hsgq_gpon"`, `"hioso"`, `"cdata_epon"`, `"cdata_gpon"`, or `"auto"`),
+    and HSGQ OLTs may optionally set `"http_url"`, `"http_user"`, `"http_pass"`
+    for hybrid enrichment of timestamps, uptime, downtime, and offline reason.
     The configured default OLT continues to answer the bare `/api/v1/board/...`
-    paths shown here. `board_id` is the physical GPON slot and `pon_id` is
-    validated against that slot's card (GTGO=8 or GTGH=16 PON ports).
+    paths shown here. `board_id` is the physical GPON/EPON slot and `pon_id` is
+    validated against that slot's card (GTGO=8, GTGH=16, or EPON PON count).
 
     **Breaking change in 3.0.0:** the JSON response format was aligned to
     one common format:
@@ -1146,7 +1149,7 @@ components:
           example: HUVQ
         role:
           type: string
-          enum: [gpon, control, uplink, power, other]
+          enum: [gpon, epon, control, uplink, power, other]
           example: uplink
     UplinkPort:
       type: object
@@ -1211,6 +1214,22 @@ components:
           type: string
           description: Stringified sysUpTime.0 value returned by the device
           example: "12345600"
+        sysObjectID:
+          type: string
+          description: Optional sysObjectID.0 returned by the device
+          example: ".1.3.6.1.4.1.50224.1.1"
+        sysDescr:
+          type: string
+          description: Optional sysDescr.0 returned by the device
+          example: "HSGQ-E08R EPON OLT"
+        detected_vendor:
+          type: string
+          description: Auto-detected OLT vendor identifier (e.g. zte, hsgq_epon)
+          example: "hsgq_epon"
+        vendor_supported:
+          type: boolean
+          description: Whether a driver for detected_vendor is currently supported
+          example: true
       required:
         - ok
         - sysUpTime

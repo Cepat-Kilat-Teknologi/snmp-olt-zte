@@ -530,3 +530,52 @@ func TestPowerMonitor_CronWithTimezone(t *testing.T) {
 
 	_ = pm.Close()
 }
+
+func TestPowerMonitor_MultiOLTTargets(t *testing.T) {
+	olt8pFetcher := &mockONUListFetcher{
+		onus: map[string][]model.ONUInfoPerBoard{
+			"1-1": {{Board: 1, PON: 1, ID: 1, Name: "OLT8P-Weak", RXPower: "-28.50", Status: "Online"}},
+		},
+	}
+	olt4pFetcher := &mockONUListFetcher{
+		onus: map[string][]model.ONUInfoPerBoard{
+			"1-1": {{Board: 1, PON: 1, ID: 1, Name: "OLT4P-Weak", RXPower: "-29.10", Status: "Online"}},
+		},
+	}
+
+	pm := NewPowerMonitor(PowerMonitorConfig{
+		HighThreshold: -8.0,
+		LowThreshold:  -25.0,
+		Targets: func() []PowerMonitorTarget {
+			return []PowerMonitorTarget{
+				{ID: "hsgq-epon-8p", Source: "192.0.2.10:16101", BoardPons: map[int]int{1: 8}, Fetcher: olt8pFetcher},
+				{ID: "hsgq-epon-4p", Source: "192.0.2.10:16102", BoardPons: map[int]int{1: 4}, Fetcher: olt4pFetcher},
+			}
+		},
+	}, nil, nil)
+	defer func() { _ = pm.Close() }()
+
+	pm.scan()
+
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if _, ok := pm.alerted["hsgq-epon-8p-1-1-1"]; !ok {
+		t.Errorf("expected hsgq-epon-8p-1-1-1 alert recorded, got %v", pm.alerted)
+	}
+	if _, ok := pm.alerted["hsgq-epon-4p-1-1-1"]; !ok {
+		t.Errorf("expected hsgq-epon-4p-1-1-1 alert recorded, got %v", pm.alerted)
+	}
+}
+
+func TestPowerMonitor_PruneAlertedDropsStaleEntries(t *testing.T) {
+	pm := NewPowerMonitor(PowerMonitorConfig{Interval: time.Second, Source: "test"}, &mockONUListFetcher{}, nil)
+	pm.alerted["old"] = time.Now().Add(-alertDedupeWindow - time.Minute)
+	pm.alerted["fresh"] = time.Now()
+	pm.scan()
+	if _, ok := pm.alerted["old"]; ok {
+		t.Error("stale entry was not pruned")
+	}
+	if _, ok := pm.alerted["fresh"]; !ok {
+		t.Error("fresh entry must be kept")
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver/nscrtv"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/model"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/metrics"
@@ -35,6 +37,12 @@ const (
 	// Legacy OIDs (status/reason — may appear in some firmware versions)
 	OIDOnuStatus    = ".1.3.6.1.4.1.3902.1082.500.10.2.3.8.1.4"
 	OIDOnuOffReason = ".1.3.6.1.4.1.3902.1082.500.10.2.3.8.1.7"
+
+	// HSGQ EPON enterprise trap OIDs (.1.3.6.1.4.1.50224)
+	HSGQEnterpriseOID = ".1.3.6.1.4.1.50224"
+	OIDHSGQOnuName    = ".1.3.6.1.4.1.50224.3.3.2.1.2"
+	OIDHSGQOnuMAC     = ".1.3.6.1.4.1.50224.3.3.2.1.7"
+	OIDHSGQOnuStatus  = ".1.3.6.1.4.1.50224.3.3.2.1.9"
 
 	DropReasonUnauthorizedSource = "unauthorized_source"
 	DropReasonInvalidCommunity   = "invalid_community"
@@ -284,6 +292,28 @@ func (l *Listener) handleTrap(packet *gosnmp.SnmpPacket, addr *net.UDPAddr) {
 			if reason, ok := v.Value.(int); ok {
 				event.EventType = mapOfflineReason(reason)
 			}
+
+		case strings.HasPrefix(oid, OIDHSGQOnuMAC+"."):
+			if pon, onuID, ok := nscrtv.DecodeSuffix(oid, OIDHSGQOnuMAC); ok && event.Board == 0 {
+				event.Board, event.PON, event.OnuID = 1, pon, onuID
+			}
+			if mac := driver.FormatMAC(v.Value); mac != "" {
+				event.SerialNumber = mac
+			}
+
+		case strings.HasPrefix(oid, OIDHSGQOnuName+"."):
+			if pon, onuID, ok := nscrtv.DecodeSuffix(oid, OIDHSGQOnuName); ok && event.Board == 0 {
+				event.Board, event.PON, event.OnuID = 1, pon, onuID
+			}
+			event.Name = extractString(v.Value)
+
+		case strings.HasPrefix(oid, OIDHSGQOnuStatus+"."):
+			if pon, onuID, ok := nscrtv.DecodeSuffix(oid, OIDHSGQOnuStatus); ok && event.Board == 0 {
+				event.Board, event.PON, event.OnuID = 1, pon, onuID
+			}
+			norm := driver.NormalizeStatus(v.Value)
+			event.Status = strings.ToLower(norm)
+			event.EventType = strings.ReplaceAll(norm, " ", "")
 		}
 	}
 

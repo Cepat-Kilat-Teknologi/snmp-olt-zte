@@ -2,11 +2,9 @@
 
 ## Project Overview
 
-Read-oriented HTTP adapter for monitoring ZTE C320 and C300 OLT devices via SNMP
-(both V2.1.0 share an identical MIB tree / ifIndex encoding; the populated GPON
-slots are configured via `OLT_BOARDS`).
-Exposes ONU status, optical power, uptime, and serial numbers through a
-REST API backed by a Redis cache and an SNMP connection pool. Provisioning clients
+Read-oriented HTTP adapter for monitoring multi-vendor OLTs (ZTE C300/C320/C600/C620 GPON & EPON, HSGQ EPON/GPON, HiOSO/HISFOCUS/Joelink EPON, and C-Data EPON/GPON) via pluggable SNMP drivers (with optional HSGQ HTTP API enrichment).
+Populated PON slots are configured via `OLT_BOARDS` or per-OLT `boards` (chassis slots for ZTE; `board/1` for 1U pizza-box OLTs).
+Exposes ONU status, optical power, uptime, and serial numbers through a REST API backed by a Redis cache and an SNMP connection pool. Provisioning clients
 can also use it for pre-write ONU existence checks.
 
 - **Module path:** `github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3`
@@ -27,7 +25,13 @@ app/                     HTTP server wiring
   └── routes.go          chi router: middleware chain, health, metrics, /api/v1 group
 internal/
   ├── handler/           Chi HTTP handlers
-  ├── usecase/           Business logic (SNMP calls + Redis cache)
+  ├── driver/            Pluggable multi-vendor OLTDriver interface, registry, auto-detection, shared normalizers
+  │   ├── nscrtv/        Shared NSCRTV-EPON-ONU-MIB (.17409) OIDs & index codec
+  │   ├── hsgq/          HSGQ EPON (.50224.3.3 / .17409) & GPON (.50224.3.12) + optional HTTP enricher
+  │   ├── hioso/         HiOSO / HISFOCUS / Joelink EPON (.25355)
+  │   ├── cdata/         C-Data EPON (.17409.2.3.4) & GPON (.17409.2.8.4)
+  │   └── zte/           ZTE C600/C620 Titan GPON (.3902.1082.500) & C300/C320 EPON (.3902.1015.1010)
+  ├── usecase/           Business logic (ZTE onu.go unchanged + driver_usecase.go generic OLTDriver adapter)
   ├── repository/        SNMP connection pool + Redis storage
   ├── trap/              Async SNMP trap listener + RX Power cron monitor
   ├── middleware/        chi middleware (auth, cors, logger, audit, validation, etc.)
@@ -63,6 +67,13 @@ utils, middleware and logger import cycle. The client IP comes from
 - `internal/health` must not depend on anything in `internal/` except stdlib types.
 
 ## Key Patterns
+
+### Multi-Vendor Drivers
+
+- **Registry & factory (`internal/driver/`, `app/registry.go`)**: Vendors register via `driver.Register` and are instantiated in `app/registry.go` (`driver.Build`). `"auto"` probes `sysObjectID.0` + `sysDescr.0` + C-Data model (`.17409.2.3.1.2.1.1.3.1`) and HiOSO firmware (`.25355.3.1.8.1.1.2.1`) OIDs on startup (`driver.DetectVendorLive`), and `ENABLED_VENDORS` optionally restricts allowed vendors.
+- **Generic adapter (`internal/usecase/driver_usecase.go`)**: Implements `OnuUseCaseInterface` for any `driver.OLTDriver` with Redis caching, `singleflight`, background refresh, `?nocache=true` (honoured by the empty-ID and ONU ID/SN lookups only), `PonCacheInvalidator` hook, and `GET /uplinks` topology normalization, leaving the existing ZTE `internal/usecase/onu.go` untouched.
+- **Per-OLT validation (`app/routes.go`, `internal/middleware/validation.go`)**: `ValidateOnuIDParamWithMax` / `dynamicValidateOnuID` enforces per-OLT `MaxOnuPerPon` (`128` for GPON & HiOSO flat-LLID, `64` for EPON).
+- **Multi-OLT monitoring & traps (`internal/trap/`)**: `PowerMonitor` scans all registered OLTs via `reg.PowerMonitorTargets`; `SourceAwareFetcher` routes trap verification to the matching OLT repository, and `internal/trap/handler.go` decodes HSGQ `.50224` trap PDUs alongside ZTE traps.
 
 ### Response Format
 
@@ -145,7 +156,8 @@ Loaded from `.env` via godotenv. `APP_ENV` is read from the real environment bef
 - `RATE_LIMIT_TRUSTED_PROXIES` (default empty): comma-separated CIDRs or IPs whose `X-Forwarded-For` / `X-Real-IP` are honored for the audit log `ip` field and IP-keyed rate-limit buckets. Empty = TCP peer only, so a caller cannot spoof its audit IP or bypass IP rate limiting. The XFF chain is walked right to left to the first untrusted hop; `X-Real-IP` only when XFF is absent. A malformed value fails startup. Production: cluster pod CIDR.
 - `SNMP_HOST`, `SNMP_PORT` (default `161`), `SNMP_COMMUNITY`: single-OLT connection (`config/config.go`, `pkg/snmp/snmp.go`). Tuning: `SNMP_MAX_CONCURRENT` (default `5`), `SNMP_TIMEOUT_SECONDS` (default `5`), `SNMP_RETRIES` (default `2`), `SNMP_MAX_REPETITIONS` (default `20`; values `<= 0` or non-numeric fall back to `20`).
 - `SNMP_TEST_ALLOWED_CIDRS` (default empty): optional comma-separated CIDRs restricting targets accepted by `POST /api/v1/test`. Built-in SSRF checks always reject loopback, unspecified, link-local (including `169.254.169.254`), multicast, broadcast, `fd00:ec2::254`, and IPv4-mapped IPv6 equivalents while keeping private RFC1918 and ULA unicast allowed. Invalid CIDRs fail startup.
-- `OLT_BOARDS`: physical GPON slots, optionally `slot:pons` (default `1,2`; a C300 e.g. `3:16,5:8` for a GTGH in slot 3 + GTGO in slot 5). Drives OID generation, validation, pre-warm, power-monitor, and trap decoding. `OLT_PONS_PER_BOARD` (default 16) is the default PON count for bare slots. C320 and C300 V2.1.0 are OID-identical; only the slots/cards differ.
+- `OLT_BOARDS`: physical GPON/EPON slots, optionally `slot:pons` (default `1,2`; a C300 e.g. `3:16,5:8` for a GTGH in slot 3 + GTGO in slot 5; HSGQ XE08ID `1:8`, XE04ID `1:4`). Drives OID generation, validation, pre-warm, power-monitor, and trap decoding. `OLT_PONS_PER_BOARD` (default 16) is the default PON count for bare slots.
+- `OLT_VENDOR` (default `zte`), `OLT_MIB_PROFILE` (default `auto`), `OLT_MAX_ONU_PER_PON` (default `128` ZTE / `64` HSGQ), `OLT_RX_SCALE` (default `100`), `OLT_HTTP_URL` / `OLT_HTTP_USER` / `OLT_HTTP_PASS` / `OLT_HTTP_KEY` / `OLT_HTTP_INSECURE` / `OLT_HTTP_TIMEOUT_SECONDS` (optional HSGQ HTTP enrichment), `ENABLED_VENDORS` (default empty = all): multi-vendor driver selection and per-OLT tuning (`config/config.go`, `config/olts.go`).
 - `OLT_TIMEZONE`: IANA timezone of the OLT clock (default `Asia/Jakarta`, `config/config.go`), used by `internal/usecase/onu.go` to parse `last_online` wall-clock timestamps when computing ONU `uptime` (falls back to fixed WIB `+07:00` if invalid).
 - `OLTS`: **multi-OLT in one instance**: JSON array of `{id,host,port,community,boards}` (boards supports `slot:pons`). When set, overrides `SNMP_*`/`OLT_BOARDS`; each OLT is served at `/api/v1/olt/{id}/...` with a per-OLT SNMP pool + namespaced Redis cache (`olt_<id>_...`). `DEFAULT_OLT` picks which OLT also answers the bare `/board/...` paths. Registry built in `config/olts.go` (`OLTRuntimeConfig`, `BuildOLTRegistry`); wired dynamically in `app/app.go` via `NewOLTRegistry` and `loadRoutesWithRegistry`.
 - `OLTS_FILE`: path to a file holding the same JSON array as `OLTS`; preferred for many OLTs and for mounting community strings as a k8s Secret. Inline `OLTS` wins over `OLTS_FILE`. Resolution (`resolveOLTSJSON` in `config/olts.go`) is **fail-fast**: a set-but-unreadable/empty file aborts startup rather than silently falling back to `SNMP_*`. The Helm chart (`olt.oltsFile`) renders it into a Secret mounted at `/etc/olt/olts.json`.
