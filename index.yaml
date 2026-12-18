@@ -2,6 +2,39 @@ apiVersion: v1
 entries:
   snmp-olt-zte:
   - apiVersion: v2
+    appVersion: 3.6.1
+    created: "2026-12-18T12:04:40.303241354Z"
+    dependencies:
+    - condition: redis.enabled
+      name: redis
+      repository: https://charts.bitnami.com/bitnami
+      version: ~18.x
+    description: Multi-vendor SNMP monitoring for ZTE, HSGQ, HiOSO and C-Data OLTs
+      with a REST API and Redis caching
+    digest: 503c6879b5d08992727f6c7a20b493b971bc4e826b273cf5ecc3b5e66d7cf256
+    home: https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte
+    icon: https://raw.githubusercontent.com/Cepat-Kilat-Teknologi/snmp-olt-zte/main/docs/assets/icon.png
+    keywords:
+    - zte
+    - hsgq
+    - hioso
+    - cdata
+    - epon
+    - olt
+    - gpon
+    - snmp
+    - monitoring
+    maintainers:
+    - name: sumitroajiprabowo
+      url: https://github.com/sumitroajiprabowo
+    name: snmp-olt-zte
+    sources:
+    - https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte
+    type: application
+    urls:
+    - https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/releases/download/snmp-olt-zte-3.3.1/snmp-olt-zte-3.3.1.tgz
+    version: 3.3.1
+  - apiVersion: v2
     appVersion: 3.6.0
     created: "2026-12-17T10:10:53.446760458Z"
     dependencies:
@@ -170,4 +203,4 @@ entries:
     urls:
     - https://github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/releases/download/snmp-olt-zte-3.2.0/snmp-olt-zte-3.2.0.tgz
     version: 3.2.0
-generated: "2026-12-17T10:10:53.446778649Z"
+generated: "2026-12-18T12:04:40.303271548Z"
