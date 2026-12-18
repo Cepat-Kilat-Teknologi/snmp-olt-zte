@@ -1,6 +1,7 @@
 package snmp
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
@@ -90,6 +91,11 @@ func SetupSnmpConnection(config *config.Config) (*gosnmp.GoSNMP, error) {
 // the env-driven SetupSnmpConnection (which always reads the single global
 // SNMP_HOST) cannot be reused for more than one device.
 func SetupSnmpConnectionWith(host string, port uint16, community string) (*gosnmp.GoSNMP, error) {
+	return SetupSnmpConnectionContext(context.Background(), host, port, community)
+}
+
+// SetupSnmpConnectionContext uses ctx only for connection establishment.
+func SetupSnmpConnectionContext(ctx context.Context, host string, port uint16, community string) (*gosnmp.GoSNMP, error) {
 	// Check if SNMP configuration is valid (non-empty)
 	if host == "" || port == 0 || community == "" {
 		logger.Error("snmp_configuration_invalid")
@@ -104,6 +110,7 @@ func SetupSnmpConnectionWith(host string, port uint16, community string) (*gosnm
 	// Create a new SNMP target instance
 	// Note: SNMP library logging is disabled; we use zap via pkg/logger for application logging instead
 	target := &gosnmp.GoSNMP{
+		Context:        ctx,
 		Target:         host,                 // Target IP
 		Port:           port,                 // Target Port
 		Community:      community,            // Community String
@@ -122,6 +129,7 @@ func SetupSnmpConnectionWith(host string, port uint16, community string) (*gosnm
 		return nil, fmt.Errorf("gagal terhubung ke SNMP: %w", err)
 	}
 
+	target.Context = context.Background()
 	logger.Info("snmp_connected_successfully")
 	return target, nil
 }

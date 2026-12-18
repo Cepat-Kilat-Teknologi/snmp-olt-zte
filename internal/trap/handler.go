@@ -83,7 +83,7 @@ func (h *Handler) HandleEvent(event model.TrapEvent) {
 		_ = fetcher.InvalidateONUCache(ctx, event.Board, event.PON, event.OnuID)
 
 		detail, err := fetcher.GetByBoardIDPonIDAndOnuID(ctx, event.Board, event.PON, event.OnuID)
-		if err == nil && detail.ID != 0 && detail.Status == "" {
+		if err == nil && detail.ID != 0 && statusUnavailable(detail.Status) {
 			err = errStatusUnavailable
 		}
 		if err != nil {
@@ -146,6 +146,10 @@ func (h *Handler) HandleEvent(event model.TrapEvent) {
 	}
 }
 
+func statusUnavailable(s string) bool {
+	return resolveEventType(s, "") == "Unknown"
+}
+
 // resolveEventType determines the event type from the actual SNMP-verified
 // ONU status and offline reason. Only returns "Online" for confirmed online ONUs.
 func resolveEventType(status, offlineReason string) string {
@@ -176,7 +180,7 @@ func resolveEventType(status, offlineReason string) string {
 		}
 		return "Offline"
 	default:
-		return "Online"
+		return "Unknown"
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver/nscrtv"
@@ -261,8 +262,6 @@ func TestEPONDriver_HybridHTTPEnrichment(t *testing.T) {
 			vars := make([]gosnmp.SnmpPDU, 0, len(oids))
 			for _, oid := range oids {
 				switch oid {
-				case OIDSystemTime:
-					vars = append(vars, gosnmp.SnmpPDU{Name: oid, Value: []byte("  2027-01-15 06:57:33+0700")})
 				case OIDOnuName + "." + idx1:
 					vars = append(vars, gosnmp.SnmpPDU{Name: oid, Value: []byte("Customer-01")})
 				case OIDOnuVendor + "." + idx1:
@@ -303,6 +302,7 @@ func TestEPONDriver_HybridHTTPEnrichment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	drv.(*EPONDriver).now = func() time.Time { return time.Date(2027, 1, 15, 6, 57, 33, 0, time.FixedZone("WIB", 7*3600)) }
 
 	d1, err := drv.FetchONUDetail(context.Background(), 1, 1, 1)
 	if err != nil {

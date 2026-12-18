@@ -47,7 +47,7 @@ C600 uses hyphenated 3-tier interface names (`xgei-1/10/1` = `10G`, `gei-1/10/2`
 ```text
 index = (3 << 28) | (slot << 19) | ((port - 1) << 16) | (onuID << 8)
 ```
-The 3-bit port field supports ports `1..8` per ETGO card. Columns are walked individually (never walk the entire `.1015.1010` subtree, which returns `genError` after `.1.1.1.18`).
+The 3-bit port field supports ports `1..8` per ETGO card. Set the port count explicitly, for example `"boards": "8:8,17:8"`. Registration rejects slots with more than eight ports, including after auto-detection. Columns are walked individually (never walk the entire `.1015.1010` subtree, which returns `genError` after `.1.1.1.18`).
 
 ### 3.2 SNMP OID Table (`.1.3.6.1.4.1.3902.1015.1010.*`)
 

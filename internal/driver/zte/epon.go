@@ -28,6 +28,9 @@ const (
 
 // EncodeEPONIndex encodes (slot, port 1..8, onuID) into the ZTE EPON table index.
 func EncodeEPONIndex(slot, port, onuID int) int {
+	if slot < 1 || slot > 31 || port < 1 || port > config.MaxETGOPorts || onuID < 1 || onuID > 255 {
+		return 0
+	}
 	return (3 << 28) | ((slot & 0x1F) << 19) | (((port - 1) & 0x7) << 16) | ((onuID & 0xFF) << 8)
 }
 
@@ -39,7 +42,7 @@ func DecodeEPONIndex(index int) (slot, port, onuID int, ok bool) {
 	onuID = (index >> 8) & 0xFF
 	slot = (index >> 19) & 0x1F
 	port = ((index >> 16) & 0x7) + 1
-	if slot < 1 || onuID < 1 {
+	if EncodeEPONIndex(slot, port, onuID) != index {
 		return 0, 0, 0, false
 	}
 	return slot, port, onuID, true
@@ -130,7 +133,11 @@ func (d *EPONDriver) FetchBoardPonONUs(ctx context.Context, boardID, ponID int) 
 }
 
 func (d *EPONDriver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID int) (model.ONUCustomerInfo, error) {
-	idxStr := strconv.Itoa(EncodeEPONIndex(boardID, ponID, onuID))
+	idx := EncodeEPONIndex(boardID, ponID, onuID)
+	if idx == 0 || onuID > d.maxOnuPerPon {
+		return model.ONUCustomerInfo{}, apperrors.NewValidationError("invalid ETGO index", nil)
+	}
+	idxStr := strconv.Itoa(idx)
 	oids := []string{
 		OIDEponOnuState + "." + idxStr,
 		OIDEponOnuMAC + "." + idxStr,

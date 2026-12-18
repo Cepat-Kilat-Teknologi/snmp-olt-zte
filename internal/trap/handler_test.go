@@ -481,8 +481,8 @@ func TestResolveEventType(t *testing.T) {
 		{"Offline", "LOSi", "LOSi"},
 		{"Offline", "LOFi", "LOFi"},
 		{"Offline", "UnknownReason", "Offline"},
-		{"SomeWeirdStatus", "", "Online"},
-		{"", "", "Online"},
+		{"SomeWeirdStatus", "", "Unknown"},
+		{"", "", "Unknown"},
 	}
 
 	for _, tt := range tests {

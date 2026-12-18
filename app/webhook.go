@@ -76,7 +76,7 @@ func webhookSource() string {
 // initWebhook installs the initial webhook client for all trap consumers and,
 // when REGISTRY_URL is set, starts a background refresher so edits in the UI
 // (OLT registry) apply live without a snmp-olt-zte restart.
-func initWebhook(env trap.WebhookSettings) {
+func initWebhook(env trap.WebhookSettings) func() {
 	setWhEnv(env)
 
 	s := currentWebhookSettings()
@@ -87,8 +87,12 @@ func initWebhook(env trap.WebhookSettings) {
 		zap.String("platform", trap.DetectPlatform(s.URL)))
 
 	if u, _ := regSource(); u != "" {
-		go webhookRefresher()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); webhookRefresher(ctx, settingsKey(s)) }()
+		return func() { cancel(); <-done }
 	}
+	return func() {}
 }
 
 // currentWebhookSettings returns the registry config when REGISTRY_URL is set
@@ -115,11 +119,15 @@ func settingsKey(s trap.WebhookSettings) string {
 
 // webhookRefresher polls the registry and hot-swaps the active webhook client
 // when the config changes.
-func webhookRefresher() {
+func webhookRefresher(ctx context.Context, last string) {
 	t := time.NewTicker(getWebhookRefreshInterval())
 	defer t.Stop()
-	last := settingsKey(currentWebhookSettings())
-	for range t.C {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
 		s := currentWebhookSettings()
 		key := settingsKey(s)
 		if key == last {

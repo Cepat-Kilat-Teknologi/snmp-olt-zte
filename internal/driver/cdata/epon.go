@@ -190,21 +190,43 @@ func (d *EPONDriver) walkByDeviceIndex(ctx context.Context, oidPrefix string) (m
 	return out, nil
 }
 
-func (d *EPONDriver) resolvePonEntries(ctx context.Context, targetPonID int) (map[int]eponSlotEntry, error) {
+func (d *EPONDriver) resolvePonEntries(ctx context.Context, targetPonID int, strict bool) (map[int]eponSlotEntry, error) {
 	nameMap, err := d.walkByDeviceIndex(ctx, OIDEponOnuName)
 	if err != nil {
 		return nil, err
+	}
+	if strict {
+		for _, col := range []string{OIDEponOnuMAC, OIDEponOnuStatus} {
+			data, err := d.walkByDeviceIndex(ctx, col)
+			if err != nil {
+				return nil, err
+			}
+			for idx := range data {
+				if _, ok := nameMap[idx]; !ok {
+					return nil, fmt.Errorf("missing ONU identity at index %d", idx)
+				}
+			}
+		}
 	}
 	entries := make(map[int]eponSlotEntry)
 	for devIdx, pdu := range nameMap {
 		rawName := driver.PDUString(pdu.Value)
 		ponID, onuID, label, parsed := parseEponOnuName(rawName)
-		if !parsed && devIdx > 0 {
+		if !parsed && devIdx > 0 && uint64(devIdx) <= 0xffffffff {
 			ponID, onuID, parsed = nscrtv.DecodeIndex(uint32(devIdx))
 			label = rawName
 		}
-		if !parsed || ponID != targetPonID || onuID < 1 || onuID > d.maxOnuPerPon {
+		if !parsed {
+			if !strict {
+				continue
+			}
+			return nil, fmt.Errorf("unresolved EPON identity at index %d", devIdx)
+		}
+		if ponID != targetPonID || onuID < 1 || onuID > d.maxOnuPerPon {
 			continue
+		}
+		if _, exists := entries[onuID]; exists {
+			return nil, fmt.Errorf("duplicate ONU identity %d/%d", ponID, onuID)
 		}
 		entries[onuID] = eponSlotEntry{
 			deviceIdx: devIdx,
@@ -217,7 +239,7 @@ func (d *EPONDriver) resolvePonEntries(ctx context.Context, targetPonID int) (ma
 }
 
 func (d *EPONDriver) FetchBoardPonONUs(ctx context.Context, boardID, ponID int) ([]model.ONUInfoPerBoard, error) {
-	entries, err := d.resolvePonEntries(ctx, ponID)
+	entries, err := d.resolvePonEntries(ctx, ponID, false)
 	if err != nil {
 		return nil, apperrors.NewSNMPError("Walk", err)
 	}
@@ -265,7 +287,7 @@ func (d *EPONDriver) FetchBoardPonONUs(ctx context.Context, boardID, ponID int) 
 }
 
 func (d *EPONDriver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID int) (model.ONUCustomerInfo, error) {
-	entries, err := d.resolvePonEntries(ctx, ponID)
+	entries, err := d.resolvePonEntries(ctx, ponID, false)
 	if err != nil {
 		return model.ONUCustomerInfo{}, apperrors.NewSNMPError("Walk", err)
 	}
@@ -364,7 +386,7 @@ func (d *EPONDriver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID i
 }
 
 func (d *EPONDriver) FetchOccupiedOnuIDs(ctx context.Context, _ int, ponID int) ([]int, error) {
-	entries, err := d.resolvePonEntries(ctx, ponID)
+	entries, err := d.resolvePonEntries(ctx, ponID, true)
 	if err != nil {
 		return nil, apperrors.NewSNMPError("Walk", err)
 	}
@@ -377,7 +399,7 @@ func (d *EPONDriver) FetchOccupiedOnuIDs(ctx context.Context, _ int, ponID int) 
 }
 
 func (d *EPONDriver) FetchOnuSerials(ctx context.Context, boardID, ponID int) ([]model.OnuSerialNumber, error) {
-	entries, err := d.resolvePonEntries(ctx, ponID)
+	entries, err := d.resolvePonEntries(ctx, ponID, true)
 	if err != nil {
 		return nil, apperrors.NewSNMPError("Walk", err)
 	}

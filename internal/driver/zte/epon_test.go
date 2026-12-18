@@ -176,3 +176,17 @@ func TestEPONDriver_DetailStatusOnlyIsNotFound(t *testing.T) {
 		t.Errorf("status-only slot must be not-found, got %+v err=%v", det, err)
 	}
 }
+
+func TestETGOPortBoundary(t *testing.T) {
+	for _, port := range []int{0, 9, 16} {
+		if EncodeEPONIndex(1, port, 1) != 0 {
+			t.Fatalf("accepted port %d", port)
+		}
+	}
+	for port := 1; port <= 8; port++ {
+		_, got, _, ok := DecodeEPONIndex(EncodeEPONIndex(1, port, 1))
+		if !ok || got != port {
+			t.Fatalf("port %d decoded as %d", port, got)
+		}
+	}
+}

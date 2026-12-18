@@ -73,6 +73,8 @@ func TestBuildOLTRegistry_MultiMixedCards(t *testing.T) {
 
 func TestBuildOLTRegistry_Errors(t *testing.T) {
 	cases := map[string]string{
+		"negative port":     `[{"id":"x","host":"h","community":"c","port":-1}]`,
+		"port overflow":     `[{"id":"x","host":"h","community":"c","port":65537}]`,
 		"invalid json":      `{nope`,
 		"empty array":       `[]`,
 		"missing host":      `[{"id":"x","community":"c"}]`,

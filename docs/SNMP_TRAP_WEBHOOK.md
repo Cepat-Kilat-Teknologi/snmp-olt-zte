@@ -74,7 +74,7 @@ and multi-OLT RX power monitoring (`PowerMonitorTargets`).
 1. OLT sends trap on ONU state change
 2. Listener parses trap PDU → extracts Board/PON/ONU + customer data
 3. Handler invalidates Redis cache → SNMP GET fresh status
-4. Status offline → `Batcher.Add()` to CRITICAL queue (dedup by Board/PON/ONU)
+4. Status offline → `Batcher.Add()` to CRITICAL queue (dedup by Source/Board/PON/ONU)
 5. Status online → `Batcher.Remove()` clears stale entry if exists
 6. Every 5 minutes → flush:
    - Re-verify each ONU via SNMP GET (cache invalidated first)
@@ -98,7 +98,7 @@ and multi-OLT RX power monitoring (`PowerMonitorTargets`).
 2. Parses RX Power → compares against thresholds:
    - `> -8 dBm` → HighRxPower (overload risk)
    - `< -25 dBm` → LowRxPower (weak signal, approaching LOS)
-3. `Batcher.Add()` to MEDIUM queue (dedup by Board/PON/ONU)
+3. `Batcher.Add()` to MEDIUM queue (dedup by Source/Board/PON/ONU)
 4. Every 4 hours → flush:
    - Re-verify RX Power via fresh SNMP GET
    - Still abnormal → send to webhook
@@ -137,7 +137,7 @@ and log a warning without the community string.
 
 ### Deduplication
 
-Each ONU appears only once per batch, keyed by `Board-PON-OnuID`.
+Each ONU appears only once per batch, keyed by `Source/Board-PON-OnuID` (source omitted when empty).
 If multiple traps arrive for the same ONU, the entry is updated (not duplicated).
 An RX power alert does not replace a queued status alarm for the same ONU. A
 status alarm does replace a queued RX power alert.
@@ -343,7 +343,7 @@ Scenarios covered:
 - Nil webhook, nil fetcher, nil batcher → no panic
 
 **Batcher:**
-- Dedup by Board/PON/ONU key
+- Dedup by Source/Board/PON/ONU key
 - Per-severity flush timers
 - Re-verify at flush: still offline → send
 - Re-verify at flush: recovered → skip

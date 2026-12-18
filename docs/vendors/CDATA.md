@@ -53,6 +53,13 @@ Uses `NSCRTV-FTTX-GPON-MIB` as the primary path (works across FD1608S-B1, FD1602
 - **Shared `.17409` auto-detection**: C-Data V3 GPON OLTs (like `FD1602S-B1` and `FD1601S-B1`) report `sysObjectID.0 = .1.3.6.1.4.1.17409` and generic `sysDescr.0 = "olt"`. `vendor: "auto"` and `POST /api/v1/test` probe model OID `.1.3.6.1.4.1.17409.2.3.1.2.1.1.3.1` (`FD16*` → `cdata_gpon`, `FD11*`–`FD15*` → `cdata_epon`). Enterprise `.34592` maps directly to `cdata_gpon`.
 - **Uplinks**: `ge 0/0/N` (`1G`) and `xge 0/0/N` (`10G`) are classified and parsed with exact `port: N`; `gpon 0/0/N` and `epon 0/0/N` are excluded.
 
+### 3.1 Monitoring vs. Provisioning Inventory Validation
+
+C-Data EPON and GPON drivers handle monitoring and provisioning endpoints differently:
+
+- **Monitoring (`GET .../board/{b}/pon/{p}`, `GET .../onu/{id}`)**: skips unparseable rows so identified ONUs stay visible.
+- **Provisioning (`GET .../onu_id/empty`, `GET .../onu_id_sn`)**: fails with an error if any index is missing between `onuName` and `MAC/Serial` or `status`, has an unparseable identity, or produces a duplicate `onu_id`. This avoids allocating an already-occupied ONU ID.
+
 ## 4. Configuration Example (`OLTS`)
 
 ```json

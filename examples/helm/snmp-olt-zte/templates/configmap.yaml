@@ -12,9 +12,7 @@ data:
   SNMP_MAX_CONCURRENT: {{ .Values.snmp.maxConcurrent | quote }}
   OLT_BOARDS: {{ .Values.olt.boards | quote }}
   OLT_PONS_PER_BOARD: {{ .Values.olt.ponsPerBoard | quote }}
-  {{- if .Values.olt.olts }}
-  OLTS: {{ .Values.olt.olts | quote }}
-  {{- else if .Values.olt.oltsFile }}
+  {{- if and (not .Values.olt.olts) .Values.olt.oltsFile }}
   OLTS_FILE: "/etc/olt/olts.json"
   {{- end }}
   {{- if and (or .Values.olt.olts .Values.olt.oltsFile) .Values.olt.defaultOlt }}
@@ -40,7 +38,6 @@ data:
   CORS_MAX_AGE: {{ .Values.cors.maxAge | quote }}
   TRAP_ENABLED: {{ .Values.trap.enabled | quote }}
   TRAP_PORT: {{ .Values.trap.port | quote }}
-  TRAP_COMMUNITY: {{ default .Values.snmp.community .Values.trap.community | quote }}
   TRAP_WEBHOOK_TYPE: {{ .Values.trap.webhookType | quote }}
   TRAP_WEBHOOK_CHAT_ID: {{ .Values.trap.webhookChatID | quote }}
   TRAP_WEBHOOK_RETRIES: {{ .Values.trap.webhookRetries | quote }}

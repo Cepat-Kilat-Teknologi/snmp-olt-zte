@@ -541,3 +541,91 @@ func TestDriverUsecase_BackgroundRefreshPanicIsRecovered(t *testing.T) {
 		runtime.Gosched()
 	}
 }
+
+func TestCacheRevisionAcrossReplicas(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rc := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rc.Close() }()
+	repo := repository.NewOnuRedisRepo(rc)
+	drv := &stubDriver{}
+	bp, err := config.InitializeBoardPonMap([]int{1}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := &driverUsecase{drv: drv, redisRepository: repo, cfg: &config.Config{BoardPonMap: bp}}
+	ctx := context.Background()
+	otherClient := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer otherClient.Close()
+	other := &driverUsecase{drv: &stubDriver{}, redisRepository: repository.NewOnuRedisRepo(otherClient), cfg: uc.cfg}
+	old, _ := beginPonRead(ctx, other.redisRepository, other.cacheKey, 1, 1)
+	if err := uc.InvalidateONUCache(ctx, 1, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	current, _ := beginPonRead(ctx, uc.redisRepository, uc.cacheKey, 1, 1)
+	key := GenerateRedisKey(RedisKeyTypeONUInfo, 1, 1)
+	if err := repo.SaveONUInfoList(current, key, 60, []model.ONUInfoPerBoard{{ID: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.redisRepository.SaveONUInfoList(old, key, 60, []model.ONUInfoPerBoard{{ID: 1}}); !errors.Is(err, repository.ErrCacheSuperseded) {
+		t.Fatalf("stale write: %v", err)
+	}
+	got, err := repo.GetONUInfoList(ctx, key)
+	if err != nil || len(got) != 1 || got[0].ID != 2 {
+		t.Fatalf("stale write: %v %v", got, err)
+	}
+	_ = rc.Close()
+	if uc.InvalidateONUCache(ctx, 1, 1, 1) == nil || drv.invalidateCnt != 2 {
+		t.Fatal("expected Redis error and local invalidation")
+	}
+}
+
+type blockedInventory struct {
+	*stubDriver
+	started, resume chan struct{}
+}
+
+func (d *blockedInventory) FetchOccupiedOnuIDs(ctx context.Context, _, _ int) ([]int, error) {
+	close(d.started)
+	select {
+	case <-d.resume:
+		return []int{1}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestUpdateSupersededByClear(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rc := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer rc.Close()
+	d := &blockedInventory{&stubDriver{maxOnu: 64}, make(chan struct{}), make(chan struct{})}
+	uc := &driverUsecase{drv: d, redisRepository: repository.NewOnuRedisRepo(rc), cfg: createTestConfig()}
+	done := make(chan error, 1)
+	go func() { done <- uc.UpdateEmptyOnuID(t.Context(), 1, 1) }()
+	select {
+	case <-d.started:
+	case err := <-done:
+		t.Fatalf("early return %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("update blocked")
+	}
+	err := uc.DeleteCache(t.Context(), 1, 1)
+	close(d.resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, repository.ErrCacheSuperseded) {
+		t.Fatalf("unexpected update result %v", err)
+	}
+}
+
+func TestOfflineSnapshot(t *testing.T) {
+	rows := []model.ONUInfoPerBoard{{Status: "Offline", RXPower: "-5.00"}}
+	if normalizeONUList(rows)[0].RXPower != "N/A" || rows[0].RXPower != "-5.00" {
+		t.Fatal("list normalization")
+	}
+	detail := normalizeONUDetail(model.ONUCustomerInfo{ID: 1, Status: "Offline", RXPower: "-20", TXPower: "2"})
+	if detail.RXPower != "N/A" || detail.TXPower != "N/A" {
+		t.Fatal("detail normalization")
+	}
+}

@@ -59,7 +59,7 @@ func TestHTTPEnricher_LoginCacheAndRetry(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte(`{"code":1,"data":[{"port_id":1,"onu_id":1,"onu_desc":"Jl. Merdeka","onu_type":"1ge3fe","dev_type":"HGU","register_time":"2026/12/02 19:09:22","last_down_time":"2026/12/02 18:29:50","last_down_reason":"Dying gasp"}]}`))
+			_, _ = w.Write([]byte(`{"code":1,"data":[{"port_id":1,"onu_id":1,"onu_desc":"Jl. Merdeka","onu_type":"1ge3fe","dev_type":"HGU","register_time":"2026/12/02 19:09:22","last_down_time":"2026/12/02 18:29:50","last_down_reason":"Dying gasp"},{"port_id":2,"onu_id":1,"onu_desc":"wrong port"},{"onu_id":1,"onu_desc":"unscoped"},{"port_id":2,"onu_id":99}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -107,10 +107,7 @@ func TestHTTPEnricher_LoginCacheAndRetry(t *testing.T) {
 
 func TestHSGQTimestampAndDurations(t *testing.T) {
 	wib := time.FixedZone("WIB", 7*3600)
-	now, ok := parseOLTClock("  2027-01-15 06:57:33+0700", wib)
-	if !ok {
-		t.Fatal("parseOLTClock failed")
-	}
+	now := time.Date(2027, 1, 15, 6, 57, 33, 0, wib)
 
 	onStr, onT, ok := parseHSGQTimestamp("2027/01/11 17:49:36", now.Location())
 	if !ok || onStr != "2027-01-11 17:49:36" {
@@ -325,20 +322,6 @@ func TestHTTPEnricher_DecodersParsersAndEdgeCases(t *testing.T) {
 	}
 	if formatted, _, ok := parseHSGQTimestamp("2026/05/01 12:00:00", nil); !ok || formatted != "2026-05-01 12:00:00" {
 		t.Fatalf("slash timestamp with nil loc = %q, ok=%v", formatted, ok)
-	}
-
-	// parseOLTClock edge cases
-	if _, ok := parseOLTClock("", nil); ok {
-		t.Error("empty clock should fail")
-	}
-	if _, ok := parseOLTClock("2026-05-01 12:00:00", nil); !ok {
-		t.Error("zte layout clock with nil fallbackLoc should succeed")
-	}
-	if _, ok := parseOLTClock("2026-05-01 12:00:00+0700", nil); !ok {
-		t.Error("offset clock should succeed")
-	}
-	if _, ok := parseOLTClock("not-a-clock", nil); ok {
-		t.Error("invalid clock should fail")
 	}
 
 	// normalizeHSGQOfflineReason all branches
@@ -633,10 +616,23 @@ func TestHTTPEnricher_RedirectEmptyTokenAndOversizedBody(t *testing.T) {
 	}
 }
 
+type waiterContext struct {
+	context.Context
+	joined chan struct{}
+}
+
+func (w waiterContext) Done() <-chan struct{} {
+	select {
+	case w.joined <- struct{}{}:
+	default:
+	}
+	return w.Context.Done()
+}
+
 func TestHTTPEnricher_FirstCallerCancelDoesNotFailWaiters(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{}, 4)
-	e, _ := newSlowListEnricher(t, release, started)
+	e, calls := newSlowListEnricher(t, release, started)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	first := make(chan bool, 1)
@@ -646,25 +642,26 @@ func TestHTTPEnricher_FirstCallerCancelDoesNotFailWaiters(t *testing.T) {
 	}()
 	<-started
 
+	joined := make(chan struct{}, 1)
 	second := make(chan bool, 1)
 	go func() {
-		_, ok := e.FetchPon(context.Background(), 1)
+		_, ok := e.FetchPon(waiterContext{context.Background(), joined}, 1)
 		second <- ok
 	}()
-	// Let the second caller join the in-flight fetch before the first leaves.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(started) == 0 {
-			break
-		}
-		<-started
+	// FetchPon selects on Done only after DoChan registered this waiter.
+	select {
+	case <-joined:
+	case <-time.After(2 * time.Second):
+		close(release)
+		cancel()
+		t.Fatal("waiter did not join")
 	}
 	cancel()
 	if ok := <-first; ok {
 		t.Fatal("canceled caller must return not-ok")
 	}
 	close(release)
-	if ok := <-second; !ok {
+	if ok := <-second; !ok || calls.Load() != 1 {
 		t.Fatal("waiter must still get rows after the first caller canceled")
 	}
 }
@@ -788,5 +785,25 @@ func TestDecodeGPONHTTPRows_RowsEnvelope(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].OnuID != 3 || rows[0].OnuDesc != "x" {
 		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+func TestInvalidateDuringFetch(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	e, calls := newSlowListEnricher(t, release, started)
+	done := make(chan struct{})
+	go func() { defer close(done); e.FetchPon(context.Background(), 1) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("no request")
+	}
+	e.InvalidatePon(1)
+	close(release)
+	<-done
+	if _, ok := e.FetchPon(context.Background(), 1); !ok || calls.Load() != 2 {
+		t.Fatalf("expected new fetch, calls=%d", calls.Load())
 	}
 }

@@ -228,12 +228,14 @@ func TestPowerMonitor_Close(t *testing.T) {
 		LowThreshold:  -25.0,
 	}, fetcher, nil)
 
-	go pm.Start()
+	done := make(chan struct{})
+	go func() { defer close(done); pm.Start() }()
 	time.Sleep(300 * time.Millisecond)
 	err := pm.Close()
 	if err != nil {
 		t.Errorf("Expected no error on close, got %v", err)
 	}
+	<-done
 }
 
 func TestPowerMonitor_InvalidRxPower_Skipped(t *testing.T) {
@@ -387,7 +389,8 @@ func TestPowerMonitor_CronOnly(t *testing.T) {
 	}
 
 	// Start in cron-only mode (should block until Close)
-	go pm.Start()
+	done := make(chan struct{})
+	go func() { defer close(done); pm.Start() }()
 	time.Sleep(200 * time.Millisecond)
 
 	pm.safeScan()
@@ -396,6 +399,7 @@ func TestPowerMonitor_CronOnly(t *testing.T) {
 	if err != nil {
 		t.Errorf("Expected no error on close, got %v", err)
 	}
+	<-done
 }
 
 func TestPowerMonitor_IntervalAndCron(t *testing.T) {
@@ -416,9 +420,11 @@ func TestPowerMonitor_IntervalAndCron(t *testing.T) {
 		t.Error("Expected cronRunner to be set")
 	}
 
-	go pm.Start()
+	done := make(chan struct{})
+	go func() { defer close(done); pm.Start() }()
 	time.Sleep(300 * time.Millisecond)
 	_ = pm.Close()
+	<-done
 }
 
 func TestPowerMonitor_IntervalOnly_BackwardCompat(t *testing.T) {
@@ -438,9 +444,11 @@ func TestPowerMonitor_IntervalOnly_BackwardCompat(t *testing.T) {
 		t.Error("Expected cronRunner to be nil when no cron configured")
 	}
 
-	go pm.Start()
+	done := make(chan struct{})
+	go func() { defer close(done); pm.Start() }()
 	time.Sleep(300 * time.Millisecond)
 	_ = pm.Close()
+	<-done
 }
 
 func TestPowerMonitor_BothDisabled(t *testing.T) {
@@ -577,5 +585,36 @@ func TestPowerMonitor_PruneAlertedDropsStaleEntries(t *testing.T) {
 	}
 	if _, ok := pm.alerted["fresh"]; !ok {
 		t.Error("fresh entry must be kept")
+	}
+}
+
+type scanFetcher func(context.Context) ([]model.ONUInfoPerBoard, error)
+
+func (f scanFetcher) GetByBoardIDAndPonID(ctx context.Context, _, _ int) ([]model.ONUInfoPerBoard, error) {
+	return f(ctx)
+}
+
+func TestScanIsolatesFailuresAndRejectsInvalidPower(t *testing.T) {
+	var first context.Context
+	bad := scanFetcher(func(ctx context.Context) ([]model.ONUInfoPerBoard, error) {
+		first = ctx
+		return nil, context.DeadlineExceeded
+	})
+	good := scanFetcher(func(ctx context.Context) ([]model.ONUInfoPerBoard, error) {
+		if first.Err() == nil || ctx.Err() != nil {
+			t.Fatal("shared target deadline")
+		}
+		rows := []model.ONUInfoPerBoard{{ID: 1, Status: "Offline", RXPower: "-5"}}
+		for i, p := range []string{"65535", "-1", "0", "-4000", "na", "-40", "NaN", "+Inf", "-Inf"} {
+			rows = append(rows, model.ONUInfoPerBoard{ID: i + 2, Status: "Online", RXPower: p})
+		}
+		return rows, nil
+	})
+	pm := NewPowerMonitor(PowerMonitorConfig{HighThreshold: -8, LowThreshold: -25, Targets: func() []PowerMonitorTarget {
+		return []PowerMonitorTarget{{ID: "bad", Fetcher: bad, BoardPons: map[int]int{1: 1}}, {ID: "good", Fetcher: good, BoardPons: map[int]int{1: 1}}}
+	}}, nil, nil)
+	defer pm.Close()
+	if got := pm.scan(); got != (scanStats{scanned: 1, failed: 1}) {
+		t.Fatalf("stats %+v", got)
 	}
 }

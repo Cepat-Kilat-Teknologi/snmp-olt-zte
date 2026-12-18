@@ -17,7 +17,7 @@ import (
 // stays out of production binaries.
 func resetGlobals() {
 	once = sync.Once{}
-	appLogger = nil
+	appLogger.Store(nil)
 }
 
 func newObservedLogger(t *testing.T) (*zap.Logger, *observer.ObservedLogs) {
@@ -32,9 +32,9 @@ func TestSetForTestRestore(t *testing.T) {
 
 	obs, _ := newObservedLogger(t)
 	restore := SetForTest(obs)
-	require.Same(t, obs, appLogger)
+	require.Same(t, obs, appLogger.Load())
 	restore()
-	require.Nil(t, appLogger, "restore should revert appLogger to previous value (nil)")
+	require.Nil(t, appLogger.Load(), "restore should revert appLogger to previous value (nil)")
 }
 
 func TestLInitializesWhenNil(t *testing.T) {
@@ -43,7 +43,7 @@ func TestLInitializesWhenNil(t *testing.T) {
 
 	got := L()
 	require.NotNil(t, got)
-	require.NotNil(t, appLogger)
+	require.NotNil(t, appLogger.Load())
 	// second call should return the same instance (no re-init)
 	require.Same(t, got, L())
 }
@@ -53,11 +53,11 @@ func TestInitDevelopment(t *testing.T) {
 	defer resetGlobals()
 
 	Init("development", "svc", "v1.0.0")
-	require.NotNil(t, appLogger)
+	require.NotNil(t, appLogger.Load())
 	// Repeated Init calls are no-ops due to sync.Once
-	first := appLogger
+	first := appLogger.Load()
 	Init("production", "other", "v2.0.0")
-	require.Same(t, first, appLogger)
+	require.Same(t, first, appLogger.Load())
 }
 
 func TestInitDevShortAlias(t *testing.T) {
@@ -65,7 +65,7 @@ func TestInitDevShortAlias(t *testing.T) {
 	defer resetGlobals()
 
 	Init("dev", "svc", "v1.0.0")
-	require.NotNil(t, appLogger)
+	require.NotNil(t, appLogger.Load())
 }
 
 func TestInitProduction(t *testing.T) {
@@ -73,7 +73,7 @@ func TestInitProduction(t *testing.T) {
 	defer resetGlobals()
 
 	Init("production", "svc", "v1.0.0")
-	require.NotNil(t, appLogger)
+	require.NotNil(t, appLogger.Load())
 }
 
 func TestInitUnknownEnvDefaultsToProduction(t *testing.T) {
@@ -81,7 +81,7 @@ func TestInitUnknownEnvDefaultsToProduction(t *testing.T) {
 	defer resetGlobals()
 
 	Init("staging", "svc", "v1.0.0")
-	require.NotNil(t, appLogger)
+	require.NotNil(t, appLogger.Load())
 }
 
 func TestWithRequestIDNoID(t *testing.T) {

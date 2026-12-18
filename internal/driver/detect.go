@@ -127,26 +127,31 @@ func DetectVendorLive(ctx context.Context, snmpRepo repository.SnmpRepositoryInt
 		pkt.Variables[1].Type != gosnmp.NoSuchInstance {
 		sysDescr = PDUString(pkt.Variables[1].Value)
 	}
-	var supported bool
+	vendor, mibProfile, _, err = ResolveVendor(sysObjectID, sysDescr, func(oids []string) (*gosnmp.SnmpPacket, error) { return snmpRepo.Get(ctx, oids) })
+	return vendor, mibProfile, sysObjectID, err
+}
+
+// ResolveVendor uses the same fallback probes for registration and connection tests.
+func ResolveVendor(sysObjectID, sysDescr string, get func([]string) (*gosnmp.SnmpPacket, error)) (vendor, mibProfile string, supported bool, err error) {
 	vendor, mibProfile, supported = DetectVendorFromSysInfo(sysObjectID, sysDescr)
 	if vendor == config.VendorHSGQEPON && mibProfile == config.MIBProfileNSCRTV {
 		// C-Data V3 GPON/EPON OLTs also report sysObjectID = .17409 (sometimes
 		// with a generic sysDescr like "olt"). Probe the C-Data model OID to
 		// disambiguate FD16xx (GPON) and FD11xx/12xx/13xx/15xx (EPON).
-		mdlPkt, mdlErr := snmpRepo.Get(ctx, []string{OIDCDataModel})
+		mdlPkt, mdlErr := get([]string{OIDCDataModel})
 		if mdlErr != nil {
-			mdlPkt, mdlErr = snmpRepo.Get(ctx, []string{OIDCDataModel})
+			mdlPkt, mdlErr = get([]string{OIDCDataModel})
 		}
 		if mdlErr != nil {
 			// Guessing here would classify a C-Data OLT as HSGQ for good.
-			return "", "", sysObjectID, fmt.Errorf("snmp get C-Data model: %w", mdlErr)
+			return "", "", false, fmt.Errorf("snmp get C-Data model: %w", mdlErr)
 		}
 		if mdlPkt != nil && len(mdlPkt.Variables) > 0 &&
 			mdlPkt.Variables[0].Type != gosnmp.NoSuchObject &&
 			mdlPkt.Variables[0].Type != gosnmp.NoSuchInstance {
 			if mdl := PDUString(mdlPkt.Variables[0].Value); mdl != "" {
 				if v2, p2, ok2 := DetectVendorFromSysInfo(sysObjectID, mdl); ok2 && v2 != vendor {
-					return v2, p2, sysObjectID, nil
+					return v2, p2, true, nil
 				}
 			}
 		}
@@ -154,13 +159,13 @@ func DetectVendorLive(ctx context.Context, snmpRepo repository.SnmpRepositoryInt
 	if !supported {
 		// Fallback for HiOSO devices running Net-SNMP (.1.3.6.1.4.1.8072.*)
 		// whose sysDescr was customized without "HIOSO"/"HA730".
-		if sigPkt, sigErr := snmpRepo.Get(ctx, []string{OIDHiOSOFirmwareSig}); sigErr == nil &&
+		if sigPkt, sigErr := get([]string{OIDHiOSOFirmwareSig}); sigErr == nil &&
 			sigPkt != nil && len(sigPkt.Variables) > 0 &&
 			sigPkt.Variables[0].Type != gosnmp.NoSuchObject &&
 			sigPkt.Variables[0].Type != gosnmp.NoSuchInstance &&
 			PDUString(sigPkt.Variables[0].Value) != "" {
-			return config.VendorHiOSO, "", sysObjectID, nil
+			return config.VendorHiOSO, "", true, nil
 		}
 	}
-	return vendor, mibProfile, sysObjectID, nil
+	return vendor, mibProfile, supported, nil
 }

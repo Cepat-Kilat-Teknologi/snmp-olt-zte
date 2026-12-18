@@ -130,15 +130,15 @@ export default function () {
     });
     trackResponse(res);
 
-    // Multi-OLT: /readyz must expose a per-OLT probe snmp_<id> for each OLT.
+    // The registry exposes one critical default and one aggregate SNMP probe.
     if (OLT_TARGETS.length > 0) {
       const ready = http.get(`${BASE_URL}/readyz`, params);
       check(ready, {
         'readyz: 200 or 503': (r) => r.status === 200 || r.status === 503,
-        'readyz: per-OLT snmp probes present': (r) => {
+        'readyz: default and aggregate SNMP probes present': (r) => {
           try {
             const deps = JSON.parse(r.body).dependencies || {};
-            return OLT_TARGETS.every((t) => deps[`snmp_${t.id}`] !== undefined);
+            return ['snmp_default', 'snmp_olts'].every((name) => deps[name] !== undefined);
           } catch (e) { return false; }
         },
       });

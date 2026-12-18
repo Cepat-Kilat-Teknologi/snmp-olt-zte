@@ -84,7 +84,7 @@ type onuUsecase struct {
 	snmpRepository  repository.SnmpRepositoryInterface     // SNMP repository dependency
 	redisRepository repository.OnuRedisRepositoryInterface // Redis repository dependency
 	cfg             *config.Config                         // Configuration dependency
-	oltID           string                                 // OLT identifier for Redis cache namespacing (empty = no prefix, legacy/default OLT)
+	oltID           string                                 // OLT identifier for Redis cache namespacing (empty = no prefix, legacy constructor)
 	sg              singleflight.Group                     // Singleflight group for request coalescing (per-OLT instance, so keys need no OLT prefix)
 }
 
@@ -139,8 +139,8 @@ func NewOnuUsecase(
 }
 
 // NewOnuUsecaseForOLT creates a usecase bound to a specific OLT id, used by the
-// multi-OLT registry. The oltID namespaces this OLT's Redis cache keys; pass ""
-// for the default/legacy OLT to keep keys unprefixed.
+// multi-OLT registry. Pass the device namespace for all registry entries.
+// Only the standalone legacy constructor uses an empty namespace.
 func NewOnuUsecaseForOLT(
 	snmpRepository repository.SnmpRepositoryInterface, redisRepository repository.OnuRedisRepositoryInterface,
 	cfg *config.Config, oltID string,
@@ -200,7 +200,8 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 		zap.Int("pon_id", ponID),
 	)
 
-	key := fmt.Sprintf("onuinfo-b%d-p%d", boardID, ponID) // Create unique key for singleflight
+	ctx, revision := beginPonRead(ctx, u.redisRepository, u.cacheKey, boardID, ponID)
+	key := revision + fmt.Sprintf("onuinfo-b%d-p%d", boardID, ponID) // Create unique key for singleflight
 
 	// Using simple flight to prevent duplicate SNMP requests
 	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
@@ -225,8 +226,14 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 			// without leaking on a stalled OLT.
 			ttl, ttlErr := u.redisRepository.GetTTL(workCtx, redisKey)
 			if ttlErr == nil && ttl > 0 && ttl < time.Duration(u.cfg.CacheCfg.ONUInfoTTL/5)*time.Second {
-				refreshKey := fmt.Sprintf("refresh-onuinfo-b%d-p%d", boardID, ponID)
-				u.sg.DoChan(refreshKey, func() (interface{}, error) {
+				refreshKey := revision + fmt.Sprintf("refresh-onuinfo-b%d-p%d", boardID, ponID)
+				u.sg.DoChan(refreshKey, func() (res interface{}, err error) {
+					defer func() {
+						if r := recover(); r != nil {
+							logger.Error("background_refresh_panicked", zap.String("key", refreshKey), zap.Stack("stack"))
+							err = fmt.Errorf("background refresh panicked: %v", r)
+						}
+					}()
 					refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(workCtx), backgroundRefreshTimeout)
 					defer cancel()
 					logger.Info("background_cache_refresh_triggered", zap.String("redis_key", redisKey))
@@ -274,10 +281,10 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 			}
 
 			batchResult, err := u.snmpRepository.Get(workCtx, batchOIDs)
-			if err == nil && len(batchResult.Variables) >= 4 {
+			if err == nil && batchResult != nil && len(batchResult.Variables) >= 4 {
 				onuInfo.OnuType = utils.ExtractName(batchResult.Variables[0].Value)
 				onuInfo.SerialNumber = utils.ExtractSerialNumber(batchResult.Variables[1].Value)
-				if power, convErr := utils.ConvertAndMultiply(batchResult.Variables[2].Value); convErr == nil {
+				if power, convErr := nativePower(batchResult.Variables[2].Value); convErr == nil {
 					onuInfo.RXPower = power
 				}
 				onuInfo.Status = utils.ExtractAndGetStatus(batchResult.Variables[3].Value)
@@ -314,7 +321,7 @@ func (u *onuUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID in
 		return nil, err
 	}
 
-	return result.([]model.ONUInfoPerBoard), nil // Return the result from the cache or SNMP Walk
+	return normalizeONUList(result.([]model.ONUInfoPerBoard)), nil // Return the result from the cache or SNMP Walk
 }
 
 // refreshONUInfoCache performs a background SNMP fetch and updates the Redis cache
@@ -357,10 +364,10 @@ func (u *onuUsecase) refreshONUInfoCache(ctx context.Context, boardID, ponID int
 			u.cfg.OltCfg.BaseOID1 + oltConfig.OnuStatusOID + "." + onuIDStr,
 		}
 		batchResult, err := u.snmpRepository.Get(ctx, batchOIDs)
-		if err == nil && len(batchResult.Variables) >= 4 {
+		if err == nil && batchResult != nil && len(batchResult.Variables) >= 4 {
 			onuInfo.OnuType = utils.ExtractName(batchResult.Variables[0].Value)
 			onuInfo.SerialNumber = utils.ExtractSerialNumber(batchResult.Variables[1].Value)
-			if power, convErr := utils.ConvertAndMultiply(batchResult.Variables[2].Value); convErr == nil {
+			if power, convErr := nativePower(batchResult.Variables[2].Value); convErr == nil {
 				onuInfo.RXPower = power
 			}
 			onuInfo.Status = utils.ExtractAndGetStatus(batchResult.Variables[3].Value)
@@ -386,7 +393,8 @@ func (u *onuUsecase) GetByBoardIDPonIDAndOnuID(ctx context.Context, boardID, pon
 	model.ONUCustomerInfo, error,
 ) {
 	// Set key for simple flight
-	key := fmt.Sprintf("onu:%d:%d:%d", boardID, ponID, onuID)
+	ctx, revision := beginPonRead(ctx, u.redisRepository, u.cacheKey, boardID, ponID)
+	key := revision + fmt.Sprintf("onu:%d:%d:%d", boardID, ponID, onuID)
 
 	// Using simple flight to prevent duplicate SNMP requests
 	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
@@ -544,14 +552,22 @@ func (u *onuUsecase) GetByBoardIDPonIDAndOnuID(ctx context.Context, boardID, pon
 		return model.ONUCustomerInfo{}, err // Return error
 	}
 
-	return result.(model.ONUCustomerInfo), nil // Return the result from the cache or SNMP Walk
+	return normalizeONUDetail(result.(model.ONUCustomerInfo)), nil // Return the result from the cache or SNMP Walk
+}
+
+func (u *onuUsecase) maxOnuPerPon() int {
+	if u.cfg.MaxOnuPerPon > 0 {
+		return u.cfg.MaxOnuPerPon
+	}
+	return MaxOnuIDPerPon
 }
 
 func (u *onuUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]model.OnuID, error) {
 	noCache := NoCacheFromContext(ctx)
 	// The no-cache flag is part of the key so a forced fresh read never joins
 	// an in-flight cached read.
-	key := fmt.Sprintf("empty_onu_id:%d:%d:nocache=%t", boardID, ponID, noCache)
+	ctx, revision := beginPonRead(ctx, u.redisRepository, u.cacheKey, boardID, ponID)
+	key := revision + fmt.Sprintf("empty_onu_id:%d:%d:nocache=%t", boardID, ponID, noCache)
 
 	// Using simple flight to prevent duplicate requests for the same data
 	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
@@ -605,7 +621,7 @@ func (u *onuUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]m
 		emptyOnuIDList = emptyOnuIDList[:0]
 
 		// Loop through MaxOnuIDPerPon numbers to find empty ONU IDs
-		for i := 1; i <= MaxOnuIDPerPon; i++ {
+		for i := 1; i <= u.maxOnuPerPon(); i++ {
 			if _, ok := numbersToRemove[i]; !ok { // If ID is not in existing IDs, it's empty
 				emptyOnuIDList = append(emptyOnuIDList, model.OnuID{
 					Board: boardID,
@@ -662,7 +678,8 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 	noCache := NoCacheFromContext(ctx)
 	// Include the no-cache flag in the singleflight key so a forced fresh read
 	// cannot coalesce onto an in-flight cached read.
-	key := fmt.Sprintf("onu_id_and_serial_number:%d:%d:nocache=%t", boardID, ponID, noCache)
+	ctx, revision := beginPonRead(ctx, u.redisRepository, u.cacheKey, boardID, ponID)
+	key := revision + fmt.Sprintf("onu_id_and_serial_number:%d:%d:nocache=%t", boardID, ponID, noCache)
 
 	// Using simple flight to prevent duplicate requests for the same data
 	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
@@ -770,7 +787,8 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 
 func (u *onuUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID int) error {
 	// Set key for simple flight
-	key := fmt.Sprintf("update_empty_onu_id:%d:%d", boardID, ponID)
+	ctx, revision := beginPonRead(ctx, u.redisRepository, u.cacheKey, boardID, ponID)
+	key := revision + fmt.Sprintf("update_empty_onu_id:%d:%d", boardID, ponID)
 
 	// Using simple flight to prevent duplicate requests for the same data
 	_, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
@@ -809,7 +827,7 @@ func (u *onuUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID int) e
 
 		// Filter out ONU IDs that are not empty
 		emptyOnuIDList = emptyOnuIDList[:0]
-		for i := 1; i <= MaxOnuIDPerPon; i++ {
+		for i := 1; i <= u.maxOnuPerPon(); i++ {
 			if _, ok := numbersToRemove[i]; !ok { // If ID not marked, it is empty
 				emptyOnuIDList = append(emptyOnuIDList, model.OnuID{
 					Board: boardID,
@@ -826,7 +844,7 @@ func (u *onuUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID int) e
 
 		// Set data to Redis using the SetOnuIDCtx method and helper function
 		redisKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
-		err = u.redisRepository.SetOnuIDCtx(workCtx, redisKey, u.cfg.CacheCfg.EmptyOnuIDTTL, emptyOnuIDList)
+		err = u.redisRepository.SetOnuIDCtx(repository.WithCacheRefresh(workCtx), redisKey, u.cfg.CacheCfg.EmptyOnuIDTTL, emptyOnuIDList)
 		if err != nil {
 			logger.WithRequestID(workCtx).Error("redis_update_empty_onu_ids_failed", zap.Error(err), zap.String("redis_key", redisKey))
 			return nil, apperrors.NewRedisError("Set", err) // Return Redis error
@@ -900,8 +918,8 @@ func (u *onuUsecase) getTxPower(ctx context.Context, OnuTxPowerOID, onuID string
 	if err != nil {
 		return "", err
 	}
-	power, _ := utils.ConvertAndMultiply(result.Variables[0].Value) // Convert power value
-	return power, nil                                               // Return power
+	power, _ := nativePower(result.Variables[0].Value) // Convert power value
+	return power, nil                                  // Return power
 }
 
 func (u *onuUsecase) getRxPower(ctx context.Context, OnuRxPowerOID, onuID string) (string, error) {
@@ -910,8 +928,8 @@ func (u *onuUsecase) getRxPower(ctx context.Context, OnuRxPowerOID, onuID string
 	if err != nil {
 		return "", err
 	}
-	power, _ := utils.ConvertAndMultiply(result.Variables[0].Value) // Convert power value
-	return power, nil                                               // Return power
+	power, _ := nativePower(result.Variables[0].Value) // Convert power value
+	return power, nil                                  // Return power
 }
 
 func (u *onuUsecase) getStatus(ctx context.Context, OnuStatusOID, onuID string) (string, error) {
@@ -960,7 +978,7 @@ func (u *onuUsecase) getLastOffline(ctx context.Context, OnuLastOfflineOID, onuI
 	oid := baseOID + OnuLastOfflineOID + "." + onuID // Construct full OID
 	oids := []string{oid}                            // Create slice of OIDs
 
-	result, err := u.doShared(ctx, oid, func(workCtx context.Context) (interface{}, error) {
+	result, err := u.doShared(ctx, repository.PonRevision(ctx)+oid, func(workCtx context.Context) (interface{}, error) {
 		return u.snmpRepository.Get(workCtx, oids) // Perform SNMP GET
 	})
 	if err != nil {
@@ -969,7 +987,7 @@ func (u *onuUsecase) getLastOffline(ctx context.Context, OnuLastOfflineOID, onuI
 	}
 
 	resultData := result.(*gosnmp.SnmpPacket) // Case result to SnmpPacket
-	if len(resultData.Variables) > 0 {
+	if resultData != nil && len(resultData.Variables) > 0 {
 		value, ok := resultData.Variables[0].Value.([]byte) // Get value
 		if !ok {
 			return "", fmt.Errorf("unexpected SNMP value type for last offline")
@@ -1063,7 +1081,7 @@ func (u *onuUsecase) getLastDownDuration(lastOffline, lastOnline string) (string
 }
 
 func (u *onuUsecase) getFromSNMPWithSingleflight(ctx context.Context, oid string) (*gosnmp.SnmpPacket, error) {
-	result, err := u.doShared(ctx, oid, func(workCtx context.Context) (interface{}, error) {
+	result, err := u.doShared(ctx, repository.PonRevision(ctx)+oid, func(workCtx context.Context) (interface{}, error) {
 		return u.snmpRepository.Get(workCtx, []string{oid}) // Get OID from SNMP
 	})
 	if err != nil {
@@ -1072,7 +1090,7 @@ func (u *onuUsecase) getFromSNMPWithSingleflight(ctx context.Context, oid string
 	}
 
 	packet := result.(*gosnmp.SnmpPacket) // Cast result
-	if len(packet.Variables) == 0 {
+	if packet == nil || len(packet.Variables) == 0 {
 		logger.Error("snmp_get_no_variables", zap.String("oid", oid))
 		return nil, apperrors.NewSNMPError("Get", fmt.Errorf("no variables in response"))
 	}
@@ -1098,65 +1116,12 @@ func (u *onuUsecase) DeleteCache(ctx context.Context, boardID, ponID int) error 
 			map[string]interface{}{"board_id": boardID, "pon_id": ponID})
 	}
 
-	// Delete the SAME namespaced key the read path writes (the read uses
-	// u.cacheKey(...)). Without cacheKey this deleted the wrong key for a named
-	// OLT (e.g. olt_c300_onu_info_...), so a multi-OLT cache never cleared.
-	redisKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeONUInfo, boardID, ponID))
-
-	// Delete from Redis
-	err := u.redisRepository.Delete(ctx, redisKey)
-	if err != nil {
-		logger.WithRequestID(ctx).Error("redis_delete_cache_failed",
-			zap.Error(err),
-			zap.String("redis_key", redisKey),
-		)
-		return apperrors.NewRedisError("delete cache", err)
-	}
-
-	// Also delete serial list cache
-	serialKey := u.cacheKey(fmt.Sprintf("board_%d_pon_%d_serial_list", boardID, ponID))
-	if err := u.redisRepository.Delete(ctx, serialKey); err != nil {
-		logger.WithRequestID(ctx).Debug("delete_serial_list_cache_failed", zap.Error(err), zap.String("key", serialKey))
-	}
-
-	// And the free-ID list, so a write is followed by a fresh empty ONU ID read.
-	emptyKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
-	if err := u.redisRepository.Delete(ctx, emptyKey); err != nil {
-		logger.WithRequestID(ctx).Debug("delete_empty_onu_id_cache_failed", zap.Error(err), zap.String("key", emptyKey))
-	}
-
-	logger.WithRequestID(ctx).Info("cache_deleted_successfully",
-		zap.String("redis_key", redisKey),
-		zap.Int("board_id", boardID),
-		zap.Int("pon_id", ponID),
-	)
-
-	return nil
+	return clearPonCache(ctx, u.redisRepository, u.cacheKey, boardID, ponID, 0)
 }
 
 // InvalidateONUCache deletes the cached ONU detail and board/pon cache so
 // the next fetch goes directly to SNMP for fresh data. Called by trap handler
 // before status verification to avoid stale cache false negatives.
 func (u *onuUsecase) InvalidateONUCache(ctx context.Context, boardID, ponID, onuID int) error {
-	detailKey := u.cacheKey(GenerateONUDetailRedisKey(boardID, ponID, onuID))
-	_ = u.redisRepository.Delete(ctx, detailKey)
-
-	boardPonKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeONUInfo, boardID, ponID))
-	_ = u.redisRepository.Delete(ctx, boardPonKey)
-
-	// Also clear the separate serial-list cache (onu_id_sn) — it has its own key
-	// and was previously left stale here, so a freshly provisioned/removed ONU
-	// kept failing later existence checks. Keeps it coherent with the ONU list.
-	serialKey := u.cacheKey(fmt.Sprintf("board_%d_pon_%d_serial_list", boardID, ponID))
-	_ = u.redisRepository.Delete(ctx, serialKey)
-
-	emptyOnuIDKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
-	_ = u.redisRepository.Delete(ctx, emptyOnuIDKey)
-
-	logger.Info("onu_cache_invalidated",
-		zap.Int("board", boardID),
-		zap.Int("pon", ponID),
-		zap.Int("onu_id", onuID))
-
-	return nil
+	return clearPonCache(ctx, u.redisRepository, u.cacheKey, boardID, ponID, onuID)
 }

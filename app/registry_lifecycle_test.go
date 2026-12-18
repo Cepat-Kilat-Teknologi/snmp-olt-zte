@@ -305,3 +305,34 @@ func TestDefaultOLTFetcher_NoDefault(t *testing.T) {
 		t.Fatalf("InvalidateONUCache err = %v", err)
 	}
 }
+
+func TestReconcileReplacementCache(t *testing.T) {
+	mr := miniredis.RunT(t)
+	db := rds.NewClient(&rds.Options{Addr: mr.Addr()})
+	defer db.Close()
+	repo := repository.NewOnuRedisRepo(db)
+	for _, vendor := range []string{config.VendorZTE, config.VendorCDataEPON} {
+		olts, _, err := config.BuildOLTRegistry(`[{"id":"main","host":"127.0.0.1","port":16101,"community":"public","vendor":"`+vendor+`","boards":"1:4","cache_generation":"first"}]`, "", config.OLTRuntimeConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := NewOLTRegistry(&config.Config{}, repo, "main")
+		defer reg.Close()
+		for i, generation := range []string{"first", "next"} {
+			olts[0].CacheGeneration = generation
+			reg.Reconcile(olts)
+			entry, ok := reg.GetDefault()
+			if !ok {
+				t.Fatal("missing entry")
+			}
+			key := "olt_" + deviceCacheNamespace(olts[0], vendor) + "_" + usecase.GenerateRedisKey(usecase.RedisKeyTypeONUInfo, 1, 1)
+			if err := repo.SaveONUInfoList(t.Context(), key, 60, []model.ONUInfoPerBoard{{ID: i + 1}}); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := entry.UC.GetByBoardIDAndPonID(t.Context(), 1, 1)
+			if err != nil || len(rows) != 1 || rows[0].ID != i+1 {
+				t.Fatalf("%s %s: %+v %v", vendor, generation, rows, err)
+			}
+		}
+	}
+}

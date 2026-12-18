@@ -159,30 +159,39 @@ func (d *GPONDriver) walkByOnuIndex(ctx context.Context, oidPrefix string) (map[
 	return out, nil
 }
 
-func (d *GPONDriver) resolvePonEntries(ctx context.Context, targetPonID int) (map[int]gponSlotEntry, error) {
-	entries, _, err := d.resolvePonEntriesCounted(ctx, targetPonID)
-	return entries, err
-}
-
-// resolvePonEntriesCounted also reports how many non-empty names did not match
-// the "gpon F/S/P onu N" format, so their PON and ONU ID are unknown.
-func (d *GPONDriver) resolvePonEntriesCounted(ctx context.Context, targetPonID int) (map[int]gponSlotEntry, int, error) {
+func (d *GPONDriver) resolvePonEntries(ctx context.Context, targetPonID int, strict bool) (map[int]gponSlotEntry, error) {
 	nameMap, err := d.walkByOnuIndex(ctx, OIDGponOnuName)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
+	}
+	if strict {
+		for _, col := range []string{OIDGponOnuSerial, OIDGponOnuStatus} {
+			data, err := d.walkByOnuIndex(ctx, col)
+			if err != nil {
+				return nil, err
+			}
+			for idx := range data {
+				if _, ok := nameMap[idx]; !ok {
+					return nil, fmt.Errorf("missing ONU identity at index %d", idx)
+				}
+			}
+		}
 	}
 	entries := make(map[int]gponSlotEntry)
-	unparsed := 0
+
 	for onuIdx, pdu := range nameMap {
 		ponID, onuID, label, ok := parseGponOnuName(pdu.Value)
 		if !ok {
-			if strings.TrimSpace(strings.TrimRight(driver.PDUString(pdu.Value), "\x00")) != "" {
-				unparsed++
+			if !strict {
+				continue
 			}
-			continue
+			return nil, fmt.Errorf("unresolved GPON identity at index %d", onuIdx)
 		}
 		if ponID != targetPonID || onuID < 1 || onuID > d.maxOnuPerPon {
 			continue
+		}
+		if _, exists := entries[onuID]; exists {
+			return nil, fmt.Errorf("duplicate ONU identity %d/%d", ponID, onuID)
 		}
 		entries[onuID] = gponSlotEntry{
 			onuIndex: onuIdx,
@@ -191,11 +200,11 @@ func (d *GPONDriver) resolvePonEntriesCounted(ctx context.Context, targetPonID i
 			label:    label,
 		}
 	}
-	return entries, unparsed, nil
+	return entries, nil
 }
 
 func (d *GPONDriver) FetchBoardPonONUs(ctx context.Context, boardID, ponID int) ([]model.ONUInfoPerBoard, error) {
-	entries, err := d.resolvePonEntries(ctx, ponID)
+	entries, err := d.resolvePonEntries(ctx, ponID, false)
 	if err != nil {
 		return nil, apperrors.NewSNMPError("Walk", err)
 	}
@@ -242,7 +251,7 @@ func (d *GPONDriver) FetchBoardPonONUs(ctx context.Context, boardID, ponID int) 
 }
 
 func (d *GPONDriver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID int) (model.ONUCustomerInfo, error) {
-	entries, err := d.resolvePonEntries(ctx, ponID)
+	entries, err := d.resolvePonEntries(ctx, ponID, false)
 	if err != nil {
 		return model.ONUCustomerInfo{}, apperrors.NewSNMPError("Walk", err)
 	}
@@ -386,14 +395,9 @@ func (d *GPONDriver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID i
 }
 
 func (d *GPONDriver) FetchOccupiedOnuIDs(ctx context.Context, _ int, ponID int) ([]int, error) {
-	entries, unparsed, err := d.resolvePonEntriesCounted(ctx, ponID)
+	entries, err := d.resolvePonEntries(ctx, ponID, true)
 	if err != nil {
 		return nil, apperrors.NewSNMPError("Walk", err)
-	}
-	// An ONU whose name we cannot parse may sit on this PON; offering its ID
-	// as free would collide, so refuse instead of guessing.
-	if unparsed > 0 {
-		return nil, apperrors.NewSNMPError("Walk", fmt.Errorf("%d ONU names not in 'gpon F/S/P onu N' format; occupied IDs unknown", unparsed))
 	}
 	ids := make([]int, 0, len(entries))
 	for onuID := range entries {
@@ -404,7 +408,7 @@ func (d *GPONDriver) FetchOccupiedOnuIDs(ctx context.Context, _ int, ponID int) 
 }
 
 func (d *GPONDriver) FetchOnuSerials(ctx context.Context, boardID, ponID int) ([]model.OnuSerialNumber, error) {
-	entries, err := d.resolvePonEntries(ctx, ponID)
+	entries, err := d.resolvePonEntries(ctx, ponID, true)
 	if err != nil {
 		return nil, apperrors.NewSNMPError("Walk", err)
 	}

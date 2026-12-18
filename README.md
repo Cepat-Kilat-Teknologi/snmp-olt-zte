@@ -152,9 +152,11 @@ DEFAULT_OLT=c320
 ```
 
 - Each OLT is reachable at `GET /api/v1/olt/{id}/board/{slot}/pon/{pon}/...`
-- The `DEFAULT_OLT` is **also** served on the bare `/api/v1/board/...` paths (back-compat)
-- Each OLT gets its own SNMP pool and a **namespaced Redis cache** (`olt_<id>_...`), no collisions
-- `/readyz` reports `snmp_<id>` per OLT; one unreachable secondary OLT degrades (not 503)
+- The `DEFAULT_OLT` is **also** served on the bare `/api/v1/board/...` paths (back-compat). If that configured OLT is unavailable, these routes do not switch to another OLT.
+- Each OLT, including the default, gets its own SNMP pool and Redis namespace (`olt_<id>_<fingerprint>_...`).
+- `/readyz` reports the critical `snmp_default` probe and the optional aggregate `snmp_olts` probe.
+
+**Cache migration.** This update starts with a cold cache. Drain old replicas before relying on cache clears across replicas. Budget for extra SNMP reads during pre-warming. Redis must allow the [cache scripts](ARCHITECTURE.md#driver-cache-invalidation). If a replacement chassis reuses its ID, host, port and configuration, change the optional `cache_generation` string on all replicas (`OLT_CACHE_GENERATION` in single-OLT mode).
 
 When `OLTS` is unset, the single-OLT `SNMP_*` / `OLT_BOARDS` settings above apply unchanged.
 
@@ -170,7 +172,7 @@ or empty `OLTS_FILE` aborts startup rather than silently falling back to `SNMP_*
 
 ### Multi-Vendor OLT Support
 
-All supported OLT families use the same `/api/v1/...` JSON contract (`internal/model/` and `internal/handler/` are unchanged, and no field returns `""`). Offline or sentinel optical readings (`65535`, `-1`, `0`, `-4000`, `"na"`) return `"N/A"` so `power_monitor.go` does not fire false alerts; see the [Field Availability & `"N/A"` Reference](docs/MULTI_VENDOR_OLT.md#41-field-availability--na-reference) for per-vendor MIB coverage. 1U pizza-box OLTs (HSGQ, HiOSO/HISFOCUS/Joelink, C-Data) always use `board/1` (`board/0` returns `400`).
+All supported OLT families use the same `/api/v1/...` JSON contract with the existing response keys. A failed serial lookup on `onu_id_sn` preserves the legacy pair `serial_error: true` and `serial_number: ""`. Offline or sentinel optical readings (`65535`, `-1`, `0`, `-4000`, `"na"`) return `"N/A"` so `power_monitor.go` does not fire false alerts; see the [Field Availability & `"N/A"` Reference](docs/MULTI_VENDOR_OLT.md#41-field-availability--na-reference) for per-vendor MIB coverage. 1U pizza-box OLTs (HSGQ, HiOSO/HISFOCUS/Joelink, C-Data) always use `board/1` (`board/0` returns `400`).
 
 - **Guides**: [Multi-Vendor Hub](docs/MULTI_VENDOR_OLT.md) · [ZTE](docs/vendors/ZTE.md) · [HSGQ](docs/vendors/HSGQ.md) · [HiOSO / HISFOCUS / Joelink](docs/vendors/HIOSO.md) · [C-Data](docs/vendors/CDATA.md)
 - **Per-OLT `OLTS` fields**:
@@ -275,7 +277,7 @@ docker run -d -p 8081:8081 --name snmp-olt-zte \
 -e REDIS_POOL_TIMEOUT=30 -e SNMP_HOST=x.x.x.x \
 -e SNMP_PORT=161 -e SNMP_COMMUNITY=xxxx \
 -e API_KEY=change-me \
-ghcr.io/cepat-kilat-teknologi/snmp-olt-zte:3.6.0
+ghcr.io/cepat-kilat-teknologi/snmp-olt-zte:3.6.1
 ```
 
 ## API Endpoints
@@ -287,7 +289,7 @@ No authentication needed.
 |------|---------|
 | `/` | Plain-text banner |
 | `/health`, `/healthz` | Liveness: `{"status":"healthy"}` |
-| `/readyz` | Readiness: probes `redis`, `snmp_default` and, when several OLTs are configured, `snmp_olts`. Returns 503 if a dependency is down |
+| `/readyz` | Readiness returns 503 for failures of `redis` or `snmp_default`. The aggregate `snmp_olts` probe is optional. |
 | `/version` | Build metadata: version, commit, build time, uptime |
 | `/metrics` | Prometheus metrics |
 
@@ -462,7 +464,7 @@ trunks with a provisioning tool.
 
 All `/api/v1` routes require the `X-API-Key` header. Production (`APP_ENV=production`, the default) refuses to start without `API_KEY` or `API_USERS`:
 ```shell
-curl -sS -H "X-API-Key: your-api-key" localhost:8081/api/v1/board/2/pon/7 | jq
+curl -sS -H "X-API-Key: ${API_KEY}" localhost:8081/api/v1/board/2/pon/7 | jq
 ```
 
 Without a valid API key, the server returns `401 Unauthorized`. Authentication is disabled only when `APP_ENV=development` and no key is set. The probe endpoints (`/health`, `/healthz`, `/readyz`), `/version` and `/metrics` never require authentication.
@@ -698,7 +700,7 @@ k6 run -e BASE_URL=http://10.0.0.1:8081 -e API_KEY=your-key k6-load-test.js
 **Multi-OLT load testing**: pass the *same* `OLTS` JSON the server uses and the
 test automatically targets the per-OLT paths `/api/v1/olt/{id}/board/...` with
 each OLT's valid board/pon ranges (derived from its `boards` spec), and asserts
-the per-OLT `snmp_<id>` readiness probes plus an unknown-OLT `404`:
+the `snmp_default` and `snmp_olts` readiness probes plus an unknown-OLT `404`:
 
 ```shell
 k6 run -e BASE_URL=http://localhost:8081 \

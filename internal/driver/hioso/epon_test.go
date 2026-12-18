@@ -321,15 +321,15 @@ func TestEPONDriver_ErrorPathsAndHelpers(t *testing.T) {
 		t.Error("expected error on Get failure")
 	}
 
-	// Occupied fallback to Name when MAC table is empty
+	// Name-only ghost rows are not ONUs
 	d5, _ := NewEPONDriver(&mockSNMP{
 		walkData: map[string][]gosnmp.SnmpPDU{
 			OIDOnuName + ".1": {{Name: OIDOnuName + ".1.7", Value: []byte("Only-Name")}},
 		},
 	}, nil, config.OLTRuntimeConfig{})
 	ids, err := d5.FetchOccupiedOnuIDs(ctx, 1, 1)
-	if err != nil || len(ids) != 1 || ids[0] != 7 {
-		t.Errorf("occupied fallback to Name failed: ids=%v err=%v", ids, err)
+	if err != nil || len(ids) != 0 {
+		t.Errorf("name-only ghost: ids=%v err=%v", ids, err)
 	}
 
 	// decodePonOnuSuffix edge cases
@@ -381,5 +381,29 @@ func TestEPONDriver_DetailStatusOnlyIsNotFound(t *testing.T) {
 	det, err := drv.FetchONUDetail(context.Background(), 1, 1, 7)
 	if err != nil || det.ID != 0 {
 		t.Errorf("status-only slot must be not-found, got %+v err=%v", det, err)
+	}
+}
+
+func TestMACLessRows(t *testing.T) {
+	name := gosnmp.SnmpPDU{Name: OIDOnuName + ".1.7", Value: []byte("ghost")}
+	mac := gosnmp.SnmpPDU{Name: OIDOnuMAC + ".1.7", Value: []byte("bad")}
+	d, err := NewEPONDriver(&mockSNMP{
+		walkData: map[string][]gosnmp.SnmpPDU{OIDOnuName + ".1": {name}, OIDOnuMAC + ".1": {mac}},
+		getMap:   map[string]gosnmp.SnmpPDU{name.Name: name, mac.Name: mac},
+	}, nil, config.OLTRuntimeConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := d.FetchBoardPonONUs(t.Context(), 1, 1); err != nil || len(rows) != 0 {
+		t.Errorf("list: %v %v", rows, err)
+	}
+	if row, err := d.FetchONUDetail(t.Context(), 1, 1, 7); err != nil || row.ID != 0 {
+		t.Errorf("detail: %+v %v", row, err)
+	}
+	if rows, err := d.FetchOccupiedOnuIDs(t.Context(), 1, 1); err != nil || len(rows) != 0 {
+		t.Errorf("occupied: %v %v", rows, err)
+	}
+	if rows, err := d.FetchOnuSerials(t.Context(), 1, 1); err != nil || len(rows) != 0 {
+		t.Errorf("serials: %v %v", rows, err)
 	}
 }

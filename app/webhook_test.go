@@ -71,7 +71,7 @@ func TestCurrentWebhookSettings_RegistryErrorFallsBackToEnv(t *testing.T) {
 
 func TestInitWebhook_EnvOnly(t *testing.T) {
 	t.Setenv("REGISTRY_URL", "") // no refresher goroutine spawned
-	initWebhook(trap.WebhookSettings{URL: "http://env", Enabled: true})
+	t.Cleanup(initWebhook(trap.WebhookSettings{URL: "http://env", Enabled: true}))
 	if getWhEnv().URL != "http://env" {
 		t.Fatalf("initWebhook did not capture env settings: %+v", getWhEnv())
 	}
@@ -100,7 +100,7 @@ func TestInitWebhook_RegistrySpawnsRefresher(t *testing.T) {
 	setWebhookRefreshInterval(10 * time.Millisecond)
 	defer setWebhookRefreshInterval(orig)
 
-	initWebhook(trap.WebhookSettings{URL: "http://env", Enabled: true})
+	t.Cleanup(initWebhook(trap.WebhookSettings{URL: "http://env", Enabled: true}))
 
 	// Give the refresher a few ticks to poll + hot-swap.
 	deadline := time.After(2 * time.Second)
@@ -199,7 +199,7 @@ func TestWebhookRefresher_HotReloadAndSteadyState(t *testing.T) {
 	setWhEnv(trap.WebhookSettings{URL: "http://hook-a", Enabled: true, Retries: 1, Timeout: 1})
 	before := trap.ActiveWebhook()
 
-	go webhookRefresher()
+	go webhookRefresher(t.Context(), settingsKey(getWhEnv()))
 
 	// A few unchanged ticks first (steady-state branch)...
 	time.Sleep(25 * time.Millisecond)

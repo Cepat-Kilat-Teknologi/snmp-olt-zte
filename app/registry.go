@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"sort"
 	"strings"
@@ -79,6 +80,8 @@ type OLTRegistry struct {
 	// reconcileMu serializes Reconcile calls so the unlocked build phase
 	// cannot interleave with another reconcile.
 	reconcileMu sync.Mutex
+	closed      bool               // guarded by mu
+	stopBuild   context.CancelFunc // guarded by mu
 	mu          sync.RWMutex
 	entries     map[string]*OLTEntry
 	defaultOLT  string
@@ -106,13 +109,15 @@ func (reg *OLTRegistry) Get(oltID string) (*OLTEntry, bool) {
 	return e, ok
 }
 
-// GetDefault returns the default OLT entry. Falls back to the first entry if
-// the configured default is missing (e.g. it failed to init).
+// GetDefault returns the default OLT entry. Only an unspecified default permits fallback.
 func (reg *OLTRegistry) GetDefault() (*OLTEntry, bool) {
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	if e, ok := reg.entries[reg.defaultOLT]; ok {
 		return e, true
+	}
+	if reg.defaultOLT != "" {
+		return nil, false
 	}
 	// Fallback: lowest ID, so the choice is stable across calls.
 	var first string
@@ -227,6 +232,10 @@ func (reg *OLTRegistry) PowerMonitorTargets() []trap.PowerMonitorTarget {
 // reconnection. Organization/user ID changes are applied in-place without
 // reconnection.
 func (reg *OLTRegistry) Reconcile(newOLTs []config.OLTRuntimeConfig) {
+	reg.reconcile(context.Background(), newOLTs)
+}
+
+func (reg *OLTRegistry) reconcile(parent context.Context, newOLTs []config.OLTRuntimeConfig) {
 	// Build lookup of incoming OLTs.
 	incoming := make(map[string]config.OLTRuntimeConfig, len(newOLTs))
 	for _, o := range newOLTs {
@@ -235,6 +244,15 @@ func (reg *OLTRegistry) Reconcile(newOLTs []config.OLTRuntimeConfig) {
 
 	reg.reconcileMu.Lock()
 	defer reg.reconcileMu.Unlock()
+	reg.mu.Lock()
+	if reg.closed || parent.Err() != nil {
+		reg.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(parent)
+	reg.stopBuild = cancel
+	reg.mu.Unlock()
+	defer func() { cancel(); reg.mu.Lock(); reg.stopBuild = nil; reg.mu.Unlock() }()
 
 	// Build phase: SNMP setup and auto-detection can take seconds, so new
 	// stacks are built without holding reg.mu. Readers keep using the old
@@ -248,6 +266,9 @@ func (reg *OLTRegistry) Reconcile(newOLTs []config.OLTRuntimeConfig) {
 
 	built := make(map[string]*OLTEntry)
 	for _, o := range newOLTs {
+		if ctx.Err() != nil {
+			break
+		}
 		existing, exists := current[o.ID]
 		if exists && oltChangeKey(existing.OLT) == oltChangeKey(o) {
 			continue
@@ -258,7 +279,7 @@ func (reg *OLTRegistry) Reconcile(newOLTs []config.OLTRuntimeConfig) {
 				zap.String("old_host", existing.OLT.Host),
 				zap.String("new_host", o.Host))
 		}
-		entry, err := reg.buildEntry(o)
+		entry, err := reg.buildEntry(ctx, o)
 		if err != nil {
 			event := "olt_add_failed"
 			if exists {
@@ -276,6 +297,13 @@ func (reg *OLTRegistry) Reconcile(newOLTs []config.OLTRuntimeConfig) {
 	// Swap phase: short critical section. A failed rebuild leaves the old
 	// entry in place.
 	reg.mu.Lock()
+	if ctx.Err() != nil || reg.closed {
+		reg.mu.Unlock()
+		for _, e := range built {
+			retireEntry(e)
+		}
+		return
+	}
 	defer reg.mu.Unlock()
 
 	for id, entry := range reg.entries {
@@ -325,24 +353,24 @@ var detectVendorLive = driver.DetectVendorLive
 
 // buildEntry creates the full per-OLT stack (SNMP conn → repo → usecase →
 // handler) without touching the registry, so it can run outside reg.mu.
-func (reg *OLTRegistry) buildEntry(olt config.OLTRuntimeConfig) (*OLTEntry, error) {
+func (reg *OLTRegistry) buildEntry(ctx context.Context, olt config.OLTRuntimeConfig) (*OLTEntry, error) {
 	// configured is what the registry source returned. Auto-detection may fill
 	// olt.MIBProfile below, but the entry keeps the configured value so that
 	// oltChangeKey compares like with like on the next Reconcile.
 	configured := olt
-	snmpConn, err := snmp.SetupSnmpConnectionWith(olt.Host, olt.Port, olt.Community)
+	snmpConn, err := snmp.SetupSnmpConnectionContext(ctx, olt.Host, olt.Port, olt.Community)
 	if err != nil {
 		return nil, fmt.Errorf("snmp connect %s:%d: %w", olt.Host, olt.Port, err)
 	}
 
-	snmpRepo := repository.NewPonRepositoryWithConcurrency(snmpConn, olt.MaxConcurrent, olt.UseWalk)
+	snmpRepo := repository.NewPonRepositoryContext(ctx, snmpConn, olt.MaxConcurrent, olt.UseWalk)
 
 	resolvedVendor := olt.Vendor
 	if resolvedVendor == "" {
 		resolvedVendor = config.VendorZTE
 	}
 	if resolvedVendor == config.VendorAuto {
-		detectCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		detectCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		detected, mibProf, sysOID, detErr := detectVendorLive(detectCtx, snmpRepo)
 		cancel()
 		if detErr != nil {
@@ -365,10 +393,36 @@ func (reg *OLTRegistry) buildEntry(olt config.OLTRuntimeConfig) (*OLTEntry, erro
 		return nil, fmt.Errorf("vendor %q is disabled by ENABLED_VENDORS (olt=%s)", resolvedVendor, olt.ID)
 	}
 
-	cachePrefix := olt.ID
-	if olt.ID == reg.defaultOLT {
-		cachePrefix = "" // default OLT keeps unprefixed keys (back-compat)
+	if resolvedVendor == config.VendorZTEEPON {
+		for slot, ports := range olt.BoardPons {
+			if ports > config.MaxETGOPorts {
+				snmpRepo.Close()
+				return nil, fmt.Errorf("ETGO slot %d configured with %d ports, maximum is %d", slot, ports, config.MaxETGOPorts)
+			}
+		}
 	}
+	switch resolvedVendor {
+	case config.VendorHSGQEPON, config.VendorHSGQGPON, config.VendorHiOSO, config.VendorCDataEPON, config.VendorCDataGPON:
+		if !olt.BoardsImplicit && len(olt.BoardPons) > 0 && (len(olt.BoardPons) != 1 || olt.BoardPons[1] < 1) {
+			snmpRepo.Close()
+			return nil, fmt.Errorf("%s supports only board 1", resolvedVendor)
+		}
+		ports := olt.BoardPons[1]
+		if ports == 0 {
+			ports = olt.PonsPerBoard
+		}
+		if ports == 0 {
+			ports = config.MaxPonID
+		}
+		olt.Boards = []int{1}
+		olt.BoardPons = map[int]int{1: ports}
+		olt.BoardPonMap, err = config.InitializeBoardPonMapFromSpecs(olt.BoardPons)
+		if err != nil {
+			snmpRepo.Close()
+			return nil, err
+		}
+	}
+	cachePrefix := deviceCacheNamespace(olt, resolvedVendor)
 
 	var (
 		uc           usecase.OnuUseCaseInterface
@@ -544,7 +598,7 @@ func (reg *OLTRegistry) StartPoller(ctx context.Context, registryURL, apiKey str
 			logger.Info("registry_poll_stopped")
 			return
 		case <-ticker.C:
-			olts, err := config.FetchRegistryOLTConfigs(registryURL, apiKey)
+			olts, err := config.FetchRegistryOLTConfigsContext(ctx, registryURL, apiKey)
 			if err != nil {
 				logger.Warn("registry_poll_failed, keeping current OLTs",
 					zap.Error(err))
@@ -554,7 +608,7 @@ func (reg *OLTRegistry) StartPoller(ctx context.Context, registryURL, apiKey str
 				logger.Warn("registry_poll_empty, keeping current OLTs")
 				continue
 			}
-			reg.Reconcile(olts)
+			reg.reconcile(ctx, olts)
 		}
 	}
 }
@@ -565,6 +619,14 @@ func (reg *OLTRegistry) StartPoller(ctx context.Context, registryURL, apiKey str
 // never delayed by an in-flight SNMP walk. Safe to call multiple times
 // (subsequent calls are no-ops on an empty map).
 func (reg *OLTRegistry) Close() {
+	reg.mu.Lock()
+	reg.closed = true
+	if reg.stopBuild != nil {
+		reg.stopBuild()
+	}
+	reg.mu.Unlock()
+	reg.reconcileMu.Lock()
+	defer reg.reconcileMu.Unlock()
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for id, entry := range reg.entries {
@@ -602,6 +664,15 @@ func (reg *OLTRegistry) HealthCheck(ctx context.Context) error {
 	return nil
 }
 
+// Replicas must agree on cache identity even when their default OLT differs.
+// Credentials are deliberately excluded. Rotate CacheGeneration on hardware
+// replacement that reuses the same endpoint and configuration.
+func deviceCacheNamespace(o config.OLTRuntimeConfig, vendor string) string {
+	identity := fmt.Sprintf("%q/%d/%q/%q/%d/%g/%v/%q", o.Host, o.Port, vendor, o.MIBProfile, o.MaxOnuPerPon, o.RxScale, o.BoardPons, o.CacheGeneration)
+	sum := sha256.Sum256([]byte(identity))
+	return fmt.Sprintf("%s_%x", o.ID, sum[:16])
+}
+
 // oltChangeKey builds a string that uniquely identifies the connection-relevant
 // configuration of an OLT. When this key changes between the current and
 // incoming config, the SNMP connection must be rebuilt.
@@ -613,8 +684,8 @@ func oltChangeKey(o config.OLTRuntimeConfig) string {
 	}
 	sort.Strings(boards)
 
-	return fmt.Sprintf("%s|%d|%s|%t|%s|%s|%s|%d|%.2f|%s|%s|%s|%s|%t|%d|%d",
+	return fmt.Sprintf("%s|%d|%s|%t|%s|%s|%s|%d|%g|%s|%s|%s|%s|%t|%d|%d|%q|%t",
 		o.Host, o.Port, o.Community, o.UseWalk, strings.Join(boards, ","),
 		o.Vendor, o.MIBProfile, o.MaxOnuPerPon, o.RxScale,
-		o.HTTPURL, o.HTTPUser, o.HTTPPass, o.HTTPKey, o.HTTPInsecure, o.HTTPTimeoutSec, o.MaxConcurrent)
+		o.HTTPURL, o.HTTPUser, o.HTTPPass, o.HTTPKey, o.HTTPInsecure, o.HTTPTimeoutSec, o.MaxConcurrent, o.CacheGeneration, o.BoardsImplicit)
 }
