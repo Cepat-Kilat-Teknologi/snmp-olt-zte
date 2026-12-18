@@ -120,6 +120,24 @@ func (s *SourceAllowlist) AllowsAddr(addr netip.Addr) bool {
 	return false
 }
 
+// MatchesHost shares the listener's cached DNS resolution with trap routing.
+func (s *SourceAllowlist) MatchesHost(host, source string) bool {
+	addr, err := netip.ParseAddr(source)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap().WithZone("")
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().WithZone("") == addr
+	}
+	for _, ip := range s.resolveHost(strings.ToLower(host)) {
+		if ip == addr {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *SourceAllowlist) resolveHost(host string) []netip.Addr {
 	now := s.nowFn()
 

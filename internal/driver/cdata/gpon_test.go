@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver/nscrtv"
 	"github.com/gosnmp/gosnmp"
 )
@@ -395,5 +396,26 @@ func TestResolveOLTLocation(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestUnresolvedInventoryCannotBeUsedForProvisioning(t *testing.T) {
+	for _, name := range []string{"label only", ""} {
+		for _, oid := range []string{OIDGponOnuName, OIDEponOnuName} {
+			m := &mockSNMP{walkData: map[string][]gosnmp.SnmpPDU{oid: {{Name: oid + ".7", Value: name}}}}
+			var d driver.OLTDriver
+			if oid == OIDGponOnuName {
+				d = &GPONDriver{snmpRepo: m, maxOnuPerPon: 128}
+			} else {
+				d = &EPONDriver{snmpRepo: m, maxOnuPerPon: 64}
+			}
+			ctx := context.Background()
+			if _, err := d.FetchOccupiedOnuIDs(ctx, 1, 1); err == nil {
+				t.Errorf("%s accepted missing identity", oid)
+			}
+			if _, err := d.FetchOnuSerials(ctx, 1, 1); err == nil {
+				t.Errorf("%s accepted partial serials", oid)
+			}
+		}
 	}
 }

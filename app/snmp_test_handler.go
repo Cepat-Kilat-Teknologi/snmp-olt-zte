@@ -9,14 +9,12 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver"
 	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/errors"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/logger"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/pkg/snmp"
-	"github.com/gosnmp/gosnmp"
 	"go.uber.org/zap"
 )
 
@@ -116,32 +114,10 @@ func defaultSNMPProbeDetails(ctx context.Context, ip string, port uint16, commun
 	}
 	if len(res.Variables) >= 2 {
 		details.SysObjectID = driver.PDUString(res.Variables[1].Value)
-		vendor, mibProfile, supported := driver.DetectVendorFromSysInfo(details.SysObjectID, details.SysDescr)
-		details.DetectedVendor = vendor
-		details.VendorSupported = supported
-		if vendor == config.VendorHSGQEPON && mibProfile == config.MIBProfileNSCRTV {
-			if mdlRes, mdlErr := client.Get([]string{driver.OIDCDataModel}); mdlErr == nil &&
-				mdlRes != nil && len(mdlRes.Variables) > 0 &&
-				mdlRes.Variables[0].Type != gosnmp.NoSuchObject &&
-				mdlRes.Variables[0].Type != gosnmp.NoSuchInstance {
-				if mdl := driver.PDUString(mdlRes.Variables[0].Value); mdl != "" {
-					if v2, _, ok2 := driver.DetectVendorFromSysInfo(details.SysObjectID, mdl); ok2 && v2 != vendor {
-						details.DetectedVendor = v2
-						details.VendorSupported = true
-					}
-				}
-			}
-		}
 	}
-	if !details.VendorSupported {
-		if sigRes, sigErr := client.Get([]string{driver.OIDHiOSOFirmwareSig}); sigErr == nil &&
-			sigRes != nil && len(sigRes.Variables) > 0 &&
-			sigRes.Variables[0].Type != gosnmp.NoSuchObject &&
-			sigRes.Variables[0].Type != gosnmp.NoSuchInstance &&
-			driver.PDUString(sigRes.Variables[0].Value) != "" {
-			details.DetectedVendor = config.VendorHiOSO
-			details.VendorSupported = true
-		}
+	details.DetectedVendor, _, details.VendorSupported, err = driver.ResolveVendor(details.SysObjectID, details.SysDescr, client.Get)
+	if err != nil {
+		return snmpProbeDetails{}, err
 	}
 	return details, nil
 }

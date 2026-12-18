@@ -32,8 +32,8 @@
 | `ip_address` | `.50224.3.3.2.1.4` | - | IP string or `"0.0.0.0"` |
 | `last_online` | - | `register_time` | Timestamp or `"N/A"` |
 | `last_offline` | - | `last_down_time` | Timestamp or `"N/A"` |
-| `uptime` | OLT clock `.50224.3.1.1.2.0` | `clock - register_time` | `"0 days 0 hours 0 minutes 0 seconds"` |
-| `last_down_time_duration` | OLT clock `.50224.3.1.1.2.0` | Computed | Duration or `"N/A"` |
+| `uptime` | Server clock in OLT timezone | `clock - register_time` | `"0 days 0 hours 0 minutes 0 seconds"` |
+| `last_down_time_duration` | Server clock in OLT timezone | Computed | Duration or `"N/A"` |
 | `offline_reason` | - | `last_down_reason` | e.g. `"PowerOff"`, `"LOS"`, `"Unknown"` |
 | `gpon_optical_distance` | `.50224.3.3.2.1.15` / `.17409...15` | - | Meters string |
 
@@ -47,7 +47,7 @@ With `http_url`, `http_user`, and `http_pass` configured, online ONUs populate a
 
 ## 4. Security & Performance Notes
 
-- **Never walks credential subtrees**: `.50224.3.1.1` and `.50224.3.1.5` are never walked.
+- **Excludes credential subtrees**: `.50224.3.1.1` and `.50224.3.1.5` are never queried.
 - **HTTP Enricher reliability**: caches login token (10m) with auto-relogin on `401`/`403`, caches PON responses (15s, cleared immediately on `DELETE .../cache/clear` via `PonCacheInvalidator`), and applies a 30s per-PON failure cooldown if the web UI is unreachable.
 - **Fast SNMP polling**: leave `"walk": false` (default) for fast `GetBulk` (`~1-3s`/PON); set `"walk": true` only on lossy links that drop fragmented UDP packets.
 - **Auto-detect (`vendor: "auto"`)**: distinguishes `HSGQ-G*` / `GPON` (`hsgq_gpon`) vs `HSGQ-XE*` / `HSGQ-E*` (`hsgq_epon`) from `sysObjectID.0` + `sysDescr.0`.

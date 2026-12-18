@@ -3217,8 +3217,8 @@ func TestGetByBoardIDAndPonID_BatchGetError(t *testing.T) {
 	if len(result) == 0 {
 		t.Error("Expected at least 1 result even with batch get error")
 	}
-	if len(result) > 0 && result[0].OnuType != "" {
-		t.Error("Expected empty OnuType when batch get fails")
+	if len(result) == 0 || result[0].OnuType != "Unknown" || result[0].RXPower != "N/A" || result[0].Status != "Unknown" || result[0].SerialNumber != "Unknown" {
+		t.Error("Expected field defaults when batch get fails")
 	}
 }
 
@@ -3259,8 +3259,8 @@ func TestGetByBoardIDAndPonID_BatchGetPartialResult(t *testing.T) {
 	if len(result) == 0 {
 		t.Error("Expected at least 1 result")
 	}
-	if len(result) > 0 && result[0].OnuType != "" {
-		t.Error("Expected empty OnuType when batch returns < 4 variables")
+	if len(result) == 0 || result[0].OnuType != "Unknown" || result[0].RXPower != "N/A" || result[0].Status != "Unknown" || result[0].SerialNumber != "Unknown" {
+		t.Error("Expected field defaults when batch returns < 4 variables")
 	}
 }
 
@@ -3592,7 +3592,7 @@ func TestDeleteCache_DeletesEmptyOnuIDKey(t *testing.T) {
 	}
 }
 
-func TestDeleteCache_EmptyOnuIDDeleteErrorIsIgnored(t *testing.T) {
+func TestDeleteCache_EmptyOnuIDDeleteErrorIsReported(t *testing.T) {
 	cfg := createTestConfig()
 	emptyKey := GenerateRedisKey(RedisKeyTypeEmptyOnuID, 1, 1)
 	redisRepo := &mockRedisRepository{
@@ -3604,8 +3604,8 @@ func TestDeleteCache_EmptyOnuIDDeleteErrorIsIgnored(t *testing.T) {
 		},
 	}
 	uc := NewOnuUsecase(&mockSnmpRepository{}, redisRepo, cfg)
-	if err := uc.DeleteCache(context.Background(), 1, 1); err != nil {
-		t.Errorf("empty_onu_id delete failure must be logged only, got %v", err)
+	if err := uc.DeleteCache(context.Background(), 1, 1); err == nil {
+		t.Fatal("empty ID deletion failure was ignored")
 	}
 }
 
@@ -3679,8 +3679,8 @@ func TestInvalidateONUCache_DeleteErrors(t *testing.T) {
 	}
 	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
 	err := uc.InvalidateONUCache(context.Background(), 1, 5, 23)
-	if err != nil {
-		t.Errorf("Expected nil error (errors are ignored), got %v", err)
+	if err == nil {
+		t.Fatal("partial invalidation reported success")
 	}
 }
 
@@ -3699,8 +3699,8 @@ func TestDeleteCache_SerialDeleteError(t *testing.T) {
 	}
 	uc := NewOnuUsecase(snmpRepo, redisRepo, cfg)
 	err := uc.DeleteCache(context.Background(), 1, 1)
-	if err != nil {
-		t.Errorf("Expected no error (serial delete error is logged only), got %v", err)
+	if err == nil {
+		t.Fatal("partial invalidation reported success")
 	}
 }
 
@@ -4591,7 +4591,7 @@ func TestGetByBoardIDPonIDAndOnuID_PartialOIDsFailLogsOneWarningAndDoesNotCache(
 	if err != nil {
 		t.Fatalf("partial OID failure returned unexpected error: %v", err)
 	}
-	if result.OnuType != "F670L" || result.RXPower != "" || result.TXPower != "" || result.IPAddress != "" {
+	if result.OnuType != "F670L" || result.RXPower != "N/A" || result.TXPower != "N/A" || result.IPAddress != "0.0.0.0" {
 		t.Fatalf("unexpected partial result: %+v", result)
 	}
 	if cacheSaves.Load() != 0 {
@@ -4614,8 +4614,8 @@ func TestGetByBoardIDPonIDAndOnuID_PartialOIDsFailLogsOneWarningAndDoesNotCache(
 		"offline_reason", "gpon_optical_distance",
 	}
 	for _, k := range wantKeys {
-		if _, ok := obj[k]; !ok {
-			t.Errorf("missing JSON key %q in ONUCustomerInfo", k)
+		if value, ok := obj[k]; !ok || value == "" {
+			t.Errorf("missing or empty JSON key %q in ONUCustomerInfo", k)
 		}
 	}
 	if len(obj) != len(wantKeys) {
@@ -4684,5 +4684,32 @@ func TestGetByBoardIDPonIDAndOnuID_AllOIDsSucceedNoWarning(t *testing.T) {
 	}
 	if warns := logs.FilterLevelExact(zap.WarnLevel).All(); len(warns) != 0 {
 		t.Errorf("expected 0 warnings when all OIDs succeed, got %d: %+v", len(warns), warns)
+	}
+}
+
+func TestNativeConfiguredMaxONU(t *testing.T) {
+	cfg := createTestConfig()
+	cfg.MaxOnuPerPon = 32
+	count := 0
+	repo := &mockRedisRepository{SetOnuIDCtxFunc: func(_ context.Context, _ string, _ int, ids []model.OnuID) error { count = len(ids); return nil }}
+	uc := NewOnuUsecase(&mockSnmpRepository{WalkFunc: func(string, func(gosnmp.SnmpPDU) error) error { return nil }}, repo, cfg)
+	ids, err := uc.GetEmptyOnuID(t.Context(), 1, 1)
+	if err != nil || len(ids) != 32 {
+		t.Fatalf("get %d %v", len(ids), err)
+	}
+	count = 0
+	if err := uc.UpdateEmptyOnuID(t.Context(), 1, 1); err != nil || count != 32 {
+		t.Fatalf("update %d %v", count, err)
+	}
+}
+
+func TestNativePowerBeforeOffset(t *testing.T) {
+	for _, n := range []int{0, -1, -4000, 65535} {
+		if p, err := nativePower(n); err != nil || p != "N/A" {
+			t.Fatalf("raw %d: %s %v", n, p, err)
+		}
+	}
+	if p, err := nativePower(5000); err != nil || p != "-20.00" {
+		t.Fatalf("valid reading %s %v", p, err)
 	}
 }

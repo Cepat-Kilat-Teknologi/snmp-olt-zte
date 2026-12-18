@@ -50,6 +50,7 @@ type GPONDriver struct {
 	maxOnuPerPon int
 	rxScale      float64
 	enricher     *httpEnricher
+	now          func() time.Time
 	oltLoc       *time.Location
 }
 
@@ -72,6 +73,7 @@ func NewGPONDriver(snmpRepo repository.SnmpRepositoryInterface, cfg *config.Conf
 		maxOnuPerPon: maxOnu,
 		rxScale:      rxScale,
 		enricher:     newHTTPEnricherWithMode(olt, true),
+		now:          time.Now,
 		oltLoc:       resolveOLTLocation(cfg),
 	}, nil
 }
@@ -261,12 +263,7 @@ func (d *GPONDriver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID i
 
 	if d.enricher != nil {
 		if row, ok := d.enricher.FetchONU(ctx, ponID, onuID); ok && row != nil {
-			now := time.Now().In(d.oltLoc)
-			if clkPkt, clkErr := d.snmpRepo.Get(ctx, []string{OIDSystemTime}); clkErr == nil && clkPkt != nil && len(clkPkt.Variables) > 0 {
-				if clkT, okClk := parseOLTClock(driver.PDUString(clkPkt.Variables[0].Value), d.oltLoc); okClk {
-					now = clkT
-				}
-			}
+			now := d.now().In(d.oltLoc)
 			if dStr := strings.TrimSpace(row.OnuDesc); dStr != "" {
 				desc = dStr
 			}
@@ -318,16 +315,16 @@ func (d *GPONDriver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID i
 }
 
 func (d *GPONDriver) FetchOccupiedOnuIDs(ctx context.Context, _ int, ponID int) ([]int, error) {
-	rows, err := d.walkPonColumn(ctx, OIDGponOnuSerial, ponID)
-	if err != nil {
-		return nil, apperrors.NewSNMPError("Walk", err)
-	}
-	if len(rows) == 0 {
-		if nameRows, nameErr := d.walkPonColumn(ctx, OIDGponOnuName, ponID); nameErr == nil {
-			rows = nameRows
+	rows := make(map[int]struct{})
+	for _, column := range []string{OIDGponOnuSerial, OIDGponOnuName, OIDGponOnuStatus} {
+		values, err := d.walkPonColumn(ctx, column, ponID)
+		if err != nil {
+			return nil, apperrors.NewSNMPError("Walk", err)
+		}
+		for id := range values {
+			rows[id] = struct{}{}
 		}
 	}
-
 	ids := make([]int, 0, len(rows))
 	for onuID := range rows {
 		ids = append(ids, onuID)

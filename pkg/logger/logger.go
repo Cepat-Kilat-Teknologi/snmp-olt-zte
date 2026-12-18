@@ -18,6 +18,7 @@ import (
 	"context"
 	stdlog "log"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/reqctx"
 	"go.uber.org/zap"
@@ -25,7 +26,7 @@ import (
 )
 
 var (
-	appLogger *zap.Logger
+	appLogger atomic.Pointer[zap.Logger]
 	once      sync.Once
 )
 
@@ -60,20 +61,22 @@ func Init(env, service, version string) {
 		if err != nil {
 			stdlog.Fatalf("failed to init zap logger: %v", err)
 		}
-		appLogger = base.With(
+		appLogger.Store(base.With(
 			zap.String("service", service),
 			zap.String("version", version),
-		)
+		))
 	})
 }
 
 // L returns the global application logger. If Init was not called yet, it
 // initializes with safe production defaults so that library code never panics.
 func L() *zap.Logger {
-	if appLogger == nil {
+	l := appLogger.Load()
+	if l == nil {
 		Init("production", "snmp-olt-zte", "unknown")
+		l = appLogger.Load()
 	}
-	return appLogger
+	return l
 }
 
 // WithRequestID returns a child logger pre-populated with request_id extracted
@@ -110,10 +113,11 @@ func Fatal(msg string, fields ...zap.Field) { L().Fatal(msg, fields...) }
 
 // Sync flushes any buffered log entries. Call before process exit.
 func Sync() error {
-	if appLogger == nil {
+	l := appLogger.Load()
+	if l == nil {
 		return nil
 	}
-	return appLogger.Sync()
+	return l.Sync()
 }
 
 // SetForTest replaces the global logger with a custom one. Intended for tests
@@ -126,7 +130,6 @@ func Sync() error {
 //	restore := logger.SetForTest(newTestLogger(buf))
 //	defer restore()
 func SetForTest(l *zap.Logger) (restore func()) {
-	prev := appLogger
-	appLogger = l
-	return func() { appLogger = prev }
+	prev := appLogger.Swap(l)
+	return func() { appLogger.Store(prev) }
 }

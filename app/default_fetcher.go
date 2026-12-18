@@ -19,7 +19,8 @@ var errNoDefaultOLT = errors.New("no default OLT registered")
 // capturing the default usecase once at startup would leave them bound to a
 // closed SNMP pool after Reconcile rebuilds the default OLT.
 type defaultOLTFetcher struct {
-	reg *OLTRegistry
+	reg     *OLTRegistry
+	sources *trap.SourceAllowlist
 }
 
 func (f defaultOLTFetcher) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID int) ([]model.ONUInfoPerBoard, error) {
@@ -51,7 +52,22 @@ func (f defaultOLTFetcher) InvalidateONUCache(ctx context.Context, boardID, ponI
 // that would verify the ONU against the wrong device. A single-OLT
 // deployment keeps the fallback because the trap source may be NAT-ed.
 func (f defaultOLTFetcher) ForSource(source string) trap.ONUDetailFetcher {
-	if e, ok := f.reg.GetByHost(source); ok && e.UC != nil {
+	if f.sources != nil {
+		var match *OLTEntry
+		for _, id := range f.reg.List() {
+			e, ok := f.reg.Get(id)
+			if !ok || !f.sources.MatchesHost(e.OLT.Host, source) {
+				continue
+			}
+			if match != nil {
+				return unknownSourceFetcher{}
+			}
+			match = e
+		}
+		if match != nil && match.UC != nil {
+			return match.UC
+		}
+	} else if e, ok := f.reg.GetByHost(source); ok && e.UC != nil {
 		return e.UC
 	}
 	if f.reg.Len() > 1 {

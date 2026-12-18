@@ -265,7 +265,7 @@ func (d *C600Driver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID i
 		}
 	}
 
-	if !foundAny || (onuType == "" && sn == "" && name == "") {
+	if !foundAny || (onuType == "" && sn == "" && name == "" && (status == "" || status == "Unknown")) {
 		return model.ONUCustomerInfo{}, nil
 	}
 
@@ -309,13 +309,15 @@ func (d *C600Driver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID i
 
 func (d *C600Driver) FetchOccupiedOnuIDs(ctx context.Context, boardID, ponID int) ([]int, error) {
 	ifIdx := EncodeC600IfIndex(boardID, ponID)
-	rows, err := d.walkScopedPon(ctx, OIDC600OnuType, ifIdx)
-	if err != nil {
-		return nil, apperrors.NewSNMPError("Walk", err)
-	}
-	if len(rows) == 0 {
-		if snRows, snErr := d.walkScopedPon(ctx, OIDC600OnuSN, ifIdx); snErr == nil {
-			rows = snRows
+	// A partially populated type column cannot prove that an ID is free.
+	rows := make(map[int]struct{})
+	for _, column := range []string{OIDC600OnuType, OIDC600OnuSN, OIDC600OnuPhase} {
+		values, err := d.walkScopedPon(ctx, column, ifIdx)
+		if err != nil {
+			return nil, apperrors.NewSNMPError("Walk", err)
+		}
+		for id := range values {
+			rows[id] = struct{}{}
 		}
 	}
 	ids := make([]int, 0, len(rows))

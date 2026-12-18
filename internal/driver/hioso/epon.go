@@ -213,7 +213,7 @@ func (d *EPONDriver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID i
 		}
 	}
 
-	if !foundAny || mac == zeroMAC || (name == "" && mac == "") {
+	if !foundAny || mac == zeroMAC || mac == "" {
 		return model.ONUCustomerInfo{}, nil
 	}
 
@@ -250,15 +250,9 @@ func (d *EPONDriver) FetchOccupiedOnuIDs(ctx context.Context, _ int, ponID int) 
 	if err != nil {
 		return nil, apperrors.NewSNMPError("Walk", err)
 	}
-	if len(rows) == 0 {
-		if nameRows, nameErr := d.walkPonColumn(ctx, OIDOnuName, ponID); nameErr == nil {
-			rows = nameRows
-		}
-	}
-
 	ids := make([]int, 0, len(rows))
 	for onuID, pdu := range rows {
-		if driver.FormatMAC(pdu.Value) == zeroMAC {
+		if mac := driver.FormatMAC(pdu.Value); mac == "" || mac == zeroMAC {
 			continue
 		}
 		ids = append(ids, onuID)
@@ -276,7 +270,7 @@ func (d *EPONDriver) FetchOnuSerials(ctx context.Context, boardID, ponID int) ([
 	out := make([]model.OnuSerialNumber, 0, len(macMap))
 	for onuID, pdu := range macMap {
 		mac := driver.FormatMAC(pdu.Value)
-		if mac == zeroMAC {
+		if mac == "" || mac == zeroMAC {
 			continue
 		}
 		out = append(out, model.OnuSerialNumber{
@@ -284,7 +278,7 @@ func (d *EPONDriver) FetchOnuSerials(ctx context.Context, boardID, ponID int) ([
 			PON:          ponID,
 			ID:           onuID,
 			SerialNumber: mac,
-			SerialError:  mac == "",
+			SerialError:  false,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

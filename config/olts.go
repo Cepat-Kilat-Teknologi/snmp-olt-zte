@@ -49,6 +49,7 @@ const (
 
 	// MaxOnuPerPonLimit is the largest ONU ID the 8-bit SNMP index encodings can carry.
 	MaxOnuPerPonLimit = 255
+	MaxETGOPorts      = 8
 
 	DefaultZTEMaxOnuPerPon       = 128
 	DefaultZTEC600MaxOnuPerPon   = 128
@@ -135,20 +136,22 @@ func ParseEnabledVendors(raw string) map[string]bool {
 // per-OLT OID map). One instance can serve many of these — ZTE C320/C300 and
 // HSGQ EPON side by side.
 type OLTRuntimeConfig struct {
-	ID            string
-	UserID        int    // owner (tenant) id; 0 = unowned (admin-only when API_USERS is set)
-	Vendor        string // "zte" (default), "hsgq_epon", or "auto"
-	MIBProfile    string // "auto" (default for HSGQ), "50224", or "17409"
-	MaxOnuPerPon  int    // max ONU IDs per PON (128 for ZTE GPON, 64 for HSGQ EPON)
-	RxScale       float64
-	Host          string
-	Port          uint16
-	Community     string
-	MaxConcurrent int
-	Boards        []int       // sorted GPON/EPON slot list
-	BoardPons     map[int]int // per-slot PON count (GTGO=8, GTGH=16)
-	PonsPerBoard  int         // default PON count for bare slots
-	BoardPonMap   map[BoardPonKey]*BoardPonConfig
+	CacheGeneration string
+	BoardsImplicit  bool
+	ID              string
+	UserID          int    // owner (tenant) id; 0 = unowned (admin-only when API_USERS is set)
+	Vendor          string // "zte" (default), "hsgq_epon", or "auto"
+	MIBProfile      string // "auto" (default for HSGQ), "50224", or "17409"
+	MaxOnuPerPon    int    // max ONU IDs per PON (128 for ZTE GPON, 64 for HSGQ EPON)
+	RxScale         float64
+	Host            string
+	Port            uint16
+	Community       string
+	MaxConcurrent   int
+	Boards          []int       // sorted GPON/EPON slot list
+	BoardPons       map[int]int // per-slot PON count (GTGO=8, GTGH=16)
+	PonsPerBoard    int         // default PON count for bare slots
+	BoardPonMap     map[BoardPonKey]*BoardPonConfig
 	// UseWalk forces GetNext (Walk) instead of GetBulk for this OLT. Set it for
 	// OLTs reached over a lossy/high-latency link (e.g. the public internet)
 	// where large GetBulk responses get dropped. LAN OLTs leave it false (fast).
@@ -167,25 +170,26 @@ type OLTRuntimeConfig struct {
 
 // oltJSON is the wire shape of one entry in the OLTS env var (a JSON array).
 type oltJSON struct {
-	ID             string  `json:"id"`
-	UserID         int     `json:"user_id"` // owner (tenant) id; 0/omitted = unowned
-	Vendor         string  `json:"vendor"`
-	MIBProfile     string  `json:"mib_profile"`
-	MaxOnuPerPon   int     `json:"max_onu_per_pon"`
-	RxScale        float64 `json:"rx_scale"`
-	Host           string  `json:"host"`
-	Port           int     `json:"port"`
-	Community      string  `json:"community"`
-	MaxConcurrent  int     `json:"maxConcurrent"`
-	Boards         string  `json:"boards"` // CSV slots, optionally slot:pons, e.g. "3:16,5:8"
-	PonsPerBoard   int     `json:"ponsPerBoard"`
-	Walk           bool    `json:"walk"` // use GetNext walk (robust over slow/public links)
-	HTTPURL        string  `json:"http_url"`
-	HTTPUser       string  `json:"http_user"`
-	HTTPPass       string  `json:"http_pass"`
-	HTTPKey        string  `json:"http_key"`
-	HTTPInsecure   bool    `json:"http_insecure"`
-	HTTPTimeoutSec int     `json:"http_timeout_seconds"`
+	CacheGeneration string  `json:"cache_generation"`
+	ID              string  `json:"id"`
+	UserID          int     `json:"user_id"` // owner (tenant) id; 0/omitted = unowned
+	Vendor          string  `json:"vendor"`
+	MIBProfile      string  `json:"mib_profile"`
+	MaxOnuPerPon    int     `json:"max_onu_per_pon"`
+	RxScale         float64 `json:"rx_scale"`
+	Host            string  `json:"host"`
+	Port            int     `json:"port"`
+	Community       string  `json:"community"`
+	MaxConcurrent   int     `json:"maxConcurrent"`
+	Boards          string  `json:"boards"` // CSV slots, optionally slot:pons, e.g. "3:16,5:8"
+	PonsPerBoard    int     `json:"ponsPerBoard"`
+	Walk            bool    `json:"walk"` // use GetNext walk (robust over slow/public links)
+	HTTPURL         string  `json:"http_url"`
+	HTTPUser        string  `json:"http_user"`
+	HTTPPass        string  `json:"http_pass"`
+	HTTPKey         string  `json:"http_key"`
+	HTTPInsecure    bool    `json:"http_insecure"`
+	HTTPTimeoutSec  int     `json:"http_timeout_seconds"`
 }
 
 // oltIDPattern restricts OLT ids to URL-path-safe characters (they appear in
@@ -330,6 +334,9 @@ func oltFromJSON(e oltJSON, defaultMaxConcurrent int) (OLTRuntimeConfig, error) 
 		return OLTRuntimeConfig{}, fmt.Errorf("id=%s: %w", e.ID, err)
 	}
 
+	if e.Port < 0 || e.Port > 65535 {
+		return OLTRuntimeConfig{}, fmt.Errorf("id=%s: invalid SNMP port %d", e.ID, e.Port)
+	}
 	port := uint16(e.Port)
 	if port == 0 {
 		port = 161
@@ -353,27 +360,29 @@ func oltFromJSON(e oltJSON, defaultMaxConcurrent int) (OLTRuntimeConfig, error) 
 	}
 
 	out := OLTRuntimeConfig{
-		ID:             e.ID,
-		UserID:         e.UserID,
-		Vendor:         vendor,
-		MIBProfile:     strings.TrimSpace(e.MIBProfile),
-		MaxOnuPerPon:   e.MaxOnuPerPon,
-		RxScale:        e.RxScale,
-		Host:           e.Host,
-		Port:           port,
-		Community:      e.Community,
-		MaxConcurrent:  maxConc,
-		Boards:         boards,
-		BoardPons:      boardPons,
-		PonsPerBoard:   defaultPons,
-		BoardPonMap:    bpMap,
-		UseWalk:        e.Walk,
-		HTTPURL:        strings.TrimSpace(e.HTTPURL),
-		HTTPUser:       strings.TrimSpace(e.HTTPUser),
-		HTTPPass:       e.HTTPPass,
-		HTTPKey:        strings.TrimSpace(e.HTTPKey),
-		HTTPInsecure:   e.HTTPInsecure,
-		HTTPTimeoutSec: e.HTTPTimeoutSec,
+		CacheGeneration: e.CacheGeneration,
+		BoardsImplicit:  strings.TrimSpace(e.Boards) == "",
+		ID:              e.ID,
+		UserID:          e.UserID,
+		Vendor:          vendor,
+		MIBProfile:      strings.TrimSpace(e.MIBProfile),
+		MaxOnuPerPon:    e.MaxOnuPerPon,
+		RxScale:         e.RxScale,
+		Host:            e.Host,
+		Port:            port,
+		Community:       e.Community,
+		MaxConcurrent:   maxConc,
+		Boards:          boards,
+		BoardPons:       boardPons,
+		PonsPerBoard:    defaultPons,
+		BoardPonMap:     bpMap,
+		UseWalk:         e.Walk,
+		HTTPURL:         strings.TrimSpace(e.HTTPURL),
+		HTTPUser:        strings.TrimSpace(e.HTTPUser),
+		HTTPPass:        e.HTTPPass,
+		HTTPKey:         strings.TrimSpace(e.HTTPKey),
+		HTTPInsecure:    e.HTTPInsecure,
+		HTTPTimeoutSec:  e.HTTPTimeoutSec,
 	}
 	applyVendorDefaults(&out)
 	return out, nil
@@ -386,6 +395,7 @@ func oltFromJSON(e oltJSON, defaultMaxConcurrent int) (OLTRuntimeConfig, error) 
 func (c *Config) ForOLT(o OLTRuntimeConfig) *Config {
 	clone := *c
 	clone.SnmpCfg = SnmpConfig{IP: o.Host, Port: o.Port, Community: o.Community, MaxConcurrent: o.MaxConcurrent}
+	clone.MaxOnuPerPon = o.MaxOnuPerPon
 	clone.Boards = o.Boards
 	clone.BoardPons = o.BoardPons
 	clone.PonsPerBoard = o.PonsPerBoard

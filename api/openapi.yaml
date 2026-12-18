@@ -25,7 +25,7 @@ info:
     API contract version is `v1` (endpoint prefix `/api/v1`). The binary
     version and contract version are exposed via `X-App-Version` and
     `X-API-Version` response headers on every request.
-  version: 3.5.0
+  version: 3.6.1
   contact:
     name: API Support
   license:
@@ -91,14 +91,10 @@ paths:
     get:
       summary: Readiness probe with dependency checks
       description: |
-        Returns 200 when all registered dependency probes (Redis, SNMP) are
-        healthy, 503 otherwise. Probe results are cached per-dependency TTL
-        (Redis 5s, SNMP 30s) so this endpoint is cheap to call.
-
-        In multi-OLT deployments each OLT gets its own probe keyed `snmp_<id>`
-        (e.g. `snmp_c320`, `snmp_c300a`). The default OLT is critical; secondary
-        OLTs are non-critical, so one unreachable secondary degrades the report
-        but does not flip readiness to 503.
+        Returns 503 if Redis or the default OLT fails its critical probe.
+        The optional snmp_olts probe checks all registered OLTs. An unreachable
+        secondary OLT alone leaves readiness at 200. Successful probes are
+        cached for 5 seconds for Redis and 30 seconds for SNMP.
       operationId: readinessProbe
       tags:
         - Health
@@ -127,12 +123,12 @@ paths:
                     example:
                       redis:
                         state: up
-                      snmp_c320:
+                      snmp_default:
                         state: up
-                      snmp_c300a:
+                      snmp_olts:
                         state: up
         "503":
-          description: One or more dependencies are down
+          description: One or more critical dependencies are down
           content:
             application/json:
               schema:
@@ -398,6 +394,8 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /api/v1/board/{board_id}/pon/{pon_id}/cache/clear:
     delete:
       summary: Clear cache for a board/PON combination
@@ -438,6 +436,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -476,6 +476,8 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/board/{board_id}/pon/{pon_id}/onu/{onu_id}/cache/clear:
     delete:
@@ -499,6 +501,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -538,10 +542,14 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/board/{board_id}/pon/{pon_id}/onu_id_sn:
     get:
@@ -572,10 +580,14 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/board/{board_id}/pon/{pon_id}/onu_id/update:
     post:
@@ -604,10 +616,14 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/paginate/board/{board_id}/pon/{pon_id}:
     get:
@@ -664,6 +680,8 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   # ───────────────────────────────────────────────────────────────────────────
   # Multi-OLT variants. Identical semantics to the bare /api/v1/board/... paths
@@ -697,8 +715,14 @@ paths:
                         $ref: "#/components/schemas/UplinkTopology"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/olt/{olt_id}/board/{board_id}/pon/{pon_id}:
     get:
@@ -735,6 +759,8 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/olt/{olt_id}/board/{board_id}/pon/{pon_id}/cache/clear:
     delete:
@@ -777,6 +803,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -816,6 +844,8 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/olt/{olt_id}/board/{board_id}/pon/{pon_id}/onu/{onu_id}/cache/clear:
     delete:
@@ -882,10 +912,14 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/olt/{olt_id}/board/{board_id}/pon/{pon_id}/onu_id_sn:
     get:
@@ -917,10 +951,14 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/olt/{olt_id}/board/{board_id}/pon/{pon_id}/onu_id/update:
     post:
@@ -950,10 +988,14 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/olt/{olt_id}/paginate/board/{board_id}/pon/{pon_id}:
     get:
@@ -1011,6 +1053,8 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/olt/{olt_id}/uplinks:
     get:
@@ -1037,8 +1081,12 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
 components:
   securitySchemes:
@@ -1096,11 +1144,11 @@ components:
       name: onu_id
       in: path
       required: true
-      description: ONU identifier on the PON port
+      description: ONU identifier on the PON port. The configured OLT limit applies (typically 64 for EPON or 128 for GPON and flat LLID).
       schema:
         type: integer
         minimum: 1
-        maximum: 128
+        maximum: 255
         example: 1
     NoCache:
       name: nocache
@@ -1655,6 +1703,12 @@ components:
             error_code: INTERNAL_ERROR
             data: Rate limit exceeded, try again later
             request_id: d7dhp4pciod1cuth4i80
+    ServiceUnavailable:
+      description: The OLT is unreachable or the SNMP request timed out
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     InternalError:
       description: Internal server error
       content:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -528,7 +529,7 @@ func TestCreateConnection_SetsMaxRepetitions(t *testing.T) {
 		maxRepetitions: 33,
 	}
 
-	conn, err := createConnection(cfg)
+	conn, err := createConnection(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("createConnection failed: %v", err)
 	}
@@ -1144,5 +1145,25 @@ func TestSnmpRepository_InFlightGetCanceled_PreservesPooledConnection(t *testing
 	}
 	if err := repo.Ping(context.Background()); err != nil {
 		t.Fatalf("reused connection Ping failed: %v", err)
+	}
+}
+
+func TestSNMPPoolConcurrentReleaseAndClose(t *testing.T) {
+	for i := 0; i < 2000; i++ {
+		r := &snmpRepository{pool: make(chan *gosnmp.GoSNMP, 1)}
+		r.pool <- &gosnmp.GoSNMP{}
+		c, err := r.acquire(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() { <-start; r.release(c) })
+		wg.Go(func() { <-start; r.Close() })
+		close(start)
+		wg.Wait()
+		if _, ok := <-r.pool; ok {
+			t.Fatal("pool still contains a connection")
+		}
 	}
 }

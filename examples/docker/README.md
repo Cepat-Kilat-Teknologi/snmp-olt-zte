@@ -1,6 +1,6 @@
 # Docker Deployment Examples
 
-Docker deployment patterns for `cepatkilatteknologi/snmp-olt-zte:3.6.0`.
+Docker deployment patterns for `cepatkilatteknologi/snmp-olt-zte:3.6.1`.
 
 The application listens on **TCP 8081** (HTTP API) and **UDP 1620** (SNMP Trap).
 
@@ -32,7 +32,7 @@ docker run -d \
   -e REDIS_PASSWORD=your-redis-password \
   -e TRAP_ENABLED=true \
   -e TZ=Asia/Jakarta \
-  cepatkilatteknologi/snmp-olt-zte:3.6.0
+  cepatkilatteknologi/snmp-olt-zte:3.6.1
 ```
 
 ## 2. With Redis (recommended)
@@ -69,13 +69,13 @@ cp /path/to/key.pem certs/
 docker compose up -d
 ```
 
-The app will serve HTTPS on port 8081.
+The app will serve HTTPS on port 8081. The updated healthcheck uses HTTPS when `USE_TLS=true` and trusts the leaf certificate in `TLS_CERT_FILE`. Supply a PEM file with the server certificate first and a DNS or IP subject alternative name. Restart after replacing certificates. Rebuild the image to include this change before enabling TLS.
 
 ---
 
 ## Health Check
 
-The compose file runs the `/healthcheck` binary shipped in the image every 30 seconds; it queries the local `/healthz` endpoint. `/readyz` additionally reports Redis and SNMP reachability.
+The compose file runs the `/healthcheck` binary shipped in the image every 30 seconds; it queries the local `/healthz` endpoint. `/readyz` also reports Redis and SNMP reachability.
 
 ## Stopping
 

@@ -201,13 +201,13 @@ func formatOpticalRange(raw any, scale, minDBm, maxDBm float64) string {
 	}
 	var val float64
 	if n, ok := PDUInt(raw); ok {
-		if n == 0 || n == -1 {
+		if n == 0 || n == -1 || n == -4000 || n == 65535 {
 			return ""
 		}
 		val = float64(n) / scale
 	} else {
 		s := PDUString(raw)
-		if s == "" {
+		if s == "" || s == "-1" {
 			return ""
 		}
 		s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(s, "dBm"), "dbm"))

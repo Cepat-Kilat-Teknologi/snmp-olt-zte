@@ -104,10 +104,9 @@ func (a *App) Start(ctx context.Context) error {
 	redisRepo := repository.NewOnuRedisRepo(redisClient)
 
 	// Build the dynamic OLT registry. Each OLT gets its own SNMP pool, repo,
-	// usecase and handler; all share Redis. The default OLT keeps unprefixed
-	// cache keys for backward compatibility.
+	// usecase and handler. Each device gets its own Redis namespace.
 	reg := NewOLTRegistry(cfg, redisRepo, cfg.DefaultOLT)
-	reg.Reconcile(cfg.OLTs)
+	reg.reconcile(ctx, cfg.OLTs)
 	defer reg.Close()
 
 	if reg.Len() == 0 {
@@ -126,8 +125,9 @@ func (a *App) Start(ctx context.Context) error {
 			}
 		}
 		pollerCtx, pollerCancel := context.WithCancel(ctx)
-		defer pollerCancel()
-		go reg.StartPoller(pollerCtx, registryURL, apiKey, pollInterval)
+		done := make(chan struct{})
+		defer func() { pollerCancel(); <-done }()
+		go func() { defer close(done); reg.StartPoller(pollerCtx, registryURL, apiKey, pollInterval) }()
 	}
 
 	// Pre-warm cache for every registered OLT in the background. Each pre-warm
@@ -140,7 +140,8 @@ func (a *App) Start(ctx context.Context) error {
 	// Default OLT usecase, used by the trap listener/batcher/power monitor. It
 	// resolves the current default entry on every call, so these long-lived
 	// consumers follow a Reconcile rebuild instead of keeping a closed pool.
-	defaultUsecase := defaultOLTFetcher{reg: reg}
+	allowedSources := trap.NewSourceAllowlist(cfg.TrapCfg.AllowedSourcePrefixes, reg.Hosts)
+	defaultUsecase := defaultOLTFetcher{reg: reg, sources: allowedSources}
 
 	// Start SNMP Trap listener if enabled.
 	if cfg.TrapCfg.Enabled {
@@ -154,7 +155,7 @@ func (a *App) Start(ctx context.Context) error {
 		// Webhook is configured either from env (TRAP_WEBHOOK_*) or live from
 		// the OLT registry (REGISTRY_URL). initWebhook installs the active client
 		// and, when REGISTRY_URL is set, refreshes it without a restart.
-		initWebhook(trap.WebhookSettings{
+		stopWebhook := initWebhook(trap.WebhookSettings{
 			URL:     cfg.TrapCfg.WebhookURL,
 			Type:    cfg.TrapCfg.WebhookType,
 			ChatID:  cfg.TrapCfg.WebhookChatID,
@@ -162,6 +163,7 @@ func (a *App) Start(ctx context.Context) error {
 			Retries: cfg.TrapCfg.WebhookRetries,
 			Timeout: cfg.TrapCfg.WebhookTimeout,
 		})
+		defer stopWebhook()
 		// The pipeline (batcher / power monitor) is created when a webhook is
 		// possible now or later — env URL set, or a registry that can enable it.
 		webhookPossible := cfg.TrapCfg.WebhookURL != "" || os.Getenv("REGISTRY_URL") != ""
@@ -185,12 +187,17 @@ func (a *App) Start(ctx context.Context) error {
 					cfg.TrapCfg.LowRepeat,
 				)
 				go batcher.Start()
-				defer func() { _ = batcher.Close() }()
+				defer func() {
+					drain, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					if err := batcher.Shutdown(drain); err != nil {
+						logger.Warn("batcher_shutdown_timeout", zap.Error(err))
+					}
+				}()
 			}
 		}
 
 		trapHandler := trap.NewHandler(trap.ActiveWebhook(), batcher, defaultUsecase)
-		allowedSources := trap.NewSourceAllowlist(cfg.TrapCfg.AllowedSourcePrefixes, reg.Hosts)
 		trapListener := trap.NewListener(trap.ListenerConfig{
 			Port:           cfg.TrapCfg.Port,
 			Community:      cfg.TrapCfg.Community,

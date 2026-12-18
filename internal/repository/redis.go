@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"time"
 
 	apperrors "github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/errors"
@@ -70,7 +72,7 @@ func (r *onuRedisRepo) SetOnuIDCtx(ctx context.Context, key string, seconds int,
 	onuBytes, _ := json.Marshal(onuID)
 
 	// Set the key in Redis with the marshaled bytes and expiration time
-	if err := r.redisClient.Set(ctx, key, onuBytes, time.Second*time.Duration(seconds)).Err(); err != nil {
+	if err := r.setCache(ctx, key, onuBytes, seconds); err != nil {
 		logger.WithRequestID(ctx).Error("failed_to_set_onu_id_to_redis", zap.Error(err), zap.String("key", key))
 		return apperrors.NewRedisError("Set", err) // Return wrapped Redis error
 	}
@@ -97,7 +99,7 @@ func (r *onuRedisRepo) SaveONUInfoList(
 	onuBytes, _ := json.Marshal(onuInfoList)
 
 	// Set key in Redis with expiration
-	if err := r.redisClient.Set(ctx, key, onuBytes, time.Second*time.Duration(seconds)).Err(); err != nil {
+	if err := r.setCache(ctx, key, onuBytes, seconds); err != nil {
 		logger.WithRequestID(ctx).Error("failed_to_set_onu_info_list_to_redis", zap.Error(err), zap.String("key", key))
 		return apperrors.NewRedisError("Set", err) // Return wrapped Redis error
 	}
@@ -148,7 +150,7 @@ func (r *onuRedisRepo) SaveOnlyOnuIDCtx(ctx context.Context, key string, seconds
 	onuBytes, _ := json.Marshal(onuID)
 
 	// Set key in Redis with expiration
-	if err := r.redisClient.Set(ctx, key, onuBytes, time.Second*time.Duration(seconds)).Err(); err != nil {
+	if err := r.setCache(ctx, key, onuBytes, seconds); err != nil {
 		logger.WithRequestID(ctx).Error("failed_to_set_onu_id_to_redis", zap.Error(err), zap.String("key", key))
 		return apperrors.NewRedisError("Set", err) // Return wrapped Redis error
 	}
@@ -221,7 +223,7 @@ func (r *onuRedisRepo) SaveONUSerialList(ctx context.Context, key string, second
 		logger.WithRequestID(ctx).Error("failed_to_marshal_onu_serial_list", zap.Error(err))
 		return apperrors.NewInternalError("failed to marshal ONU serial list", err)
 	}
-	if err := r.redisClient.Set(ctx, key, dataBytes, time.Second*time.Duration(seconds)).Err(); err != nil {
+	if err := r.setCache(ctx, key, dataBytes, seconds); err != nil {
 		logger.WithRequestID(ctx).Error("failed_to_set_onu_serial_list_to_redis", zap.Error(err), zap.String("key", key))
 		return apperrors.NewRedisError("Set", err)
 	}
@@ -241,4 +243,90 @@ func (r *onuRedisRepo) GetONUSerialList(ctx context.Context, key string) ([]mode
 		return nil, apperrors.NewInternalError("failed to unmarshal ONU serial list", err)
 	}
 	return list, nil
+}
+
+// PonCache coordinates cache fills and invalidation across application replicas.
+type PonCache interface {
+	BeginPonRead(context.Context, string) (context.Context, string)
+	ClearPon(context.Context, string, []string) error
+}
+type ponRevision struct {
+	key, value string
+	err        error
+}
+type revisionKey struct{}
+
+// PonRevision lets local driver caches observe invalidations from other replicas.
+func PonRevision(ctx context.Context) string {
+	rev, _ := ctx.Value(revisionKey{}).(ponRevision)
+	return rev.value
+}
+
+// Never reuse a revision after eviction or restart. Concurrent readers agree
+// on the first token created for this PON. Missing keys cannot authorize writes.
+var beginRevision = redis.NewScript(`
+local rev = redis.call("GET", KEYS[1])
+if rev then return rev end
+redis.call("SET", KEYS[1], ARGV[1])
+return ARGV[1]`)
+
+func (r *onuRedisRepo) BeginPonRead(ctx context.Context, key string) (context.Context, string) {
+	token := rand.Text()
+	value, err := beginRevision.Run(ctx, r.redisClient, []string{key}, token).Text()
+	if err != nil {
+		value = "redis-unavailable"
+	}
+	return context.WithValue(ctx, revisionKey{}, ponRevision{key, value, err}), value
+}
+
+// ErrCacheSuperseded means a concurrent clear discarded this snapshot.
+var ErrCacheSuperseded = errors.New("PON revision changed while fetching data")
+
+type refreshKey struct{}
+
+// WithCacheRefresh fences older in-flight reads when an explicit refresh commits.
+func WithCacheRefresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, refreshKey{}, true)
+}
+
+var saveCurrent = redis.NewScript(`
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+if ARGV[4] ~= "" then redis.call("SET",KEYS[1],ARGV[4]) end
+if tonumber(ARGV[3]) > 0 then
+ redis.call("SET",KEYS[2],ARGV[2],"EX",ARGV[3])
+else
+ redis.call("SET",KEYS[2],ARGV[2])
+end
+return 1`)
+
+func (r *onuRedisRepo) setCache(ctx context.Context, key string, data []byte, seconds int) error {
+	rev, ok := ctx.Value(revisionKey{}).(ponRevision)
+	if !ok {
+		return r.redisClient.Set(ctx, key, data, time.Second*time.Duration(seconds)).Err()
+	}
+	if rev.err != nil {
+		return rev.err
+	}
+	next := ""
+	if ctx.Value(refreshKey{}) == true {
+		next = rand.Text()
+	}
+	applied, err := saveCurrent.Run(ctx, r.redisClient, []string{rev.key, key}, rev.value, data, seconds, next).Int()
+	if err != nil {
+		return err
+	}
+	if applied != 1 {
+		return ErrCacheSuperseded
+	}
+	return nil
+}
+
+// Delete snapshots before rotating the token inside one isolated script.
+// A failed rotation leaves the operation visibly failed to the caller.
+var clearCurrent = redis.NewScript(`
+redis.call("DEL",unpack(KEYS,2))
+return redis.call("SET",KEYS[1],ARGV[1])`)
+
+func (r *onuRedisRepo) ClearPon(ctx context.Context, revision string, keys []string) error {
+	return clearCurrent.Run(ctx, r.redisClient, append([]string{revision}, keys...), rand.Text()).Err()
 }

@@ -58,7 +58,7 @@ func TestFormatOpticalPower(t *testing.T) {
 		{"N/A string rejected", "N/A", 100, ""},
 		{"-40.00 string rejected", "-40.00", 100, ""},
 		{"just above floor accepted", -3999, 100, "-39.99"},
-		{"-4.00 dBm at milli scale accepted", -4000, 1000, "-4.00"},
+		{"raw offline sentinel at milli scale", -4000, 1000, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -475,5 +475,16 @@ func TestDetectVendorLive_CDataModelProbeErrorIsReturned(t *testing.T) {
 	}
 	if repo.calls != 3 { // sys info + probe + one retry
 		t.Fatalf("calls = %d, want 3", repo.calls)
+	}
+}
+
+func TestRawMinusOne(t *testing.T) {
+	for _, raw := range []any{-1, "-1", []byte("-1")} {
+		if FormatOpticalPower(raw, 100) != "" || FormatTxPower(raw, 100) != "" {
+			t.Errorf("sentinel %v", raw)
+		}
+	}
+	if FormatOpticalPower("-1.00 dBm", 100) != "-1.00" {
+		t.Fatal("valid reading discarded")
 	}
 }

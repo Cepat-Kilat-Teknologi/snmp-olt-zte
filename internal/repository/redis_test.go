@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/model"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redismock/v9"
+	"github.com/redis/go-redis/v9"
 )
 
 func TestNewOnuRedisRepo(t *testing.T) {
@@ -830,5 +832,74 @@ func TestSaveONUSerialList_MarshalError(t *testing.T) {
 	err := repo.SaveONUSerialList(context.Background(), "key", 900, []model.OnuSerialNumber{})
 	if err == nil {
 		t.Error("Expected error from marshal failure")
+	}
+}
+
+func TestRevisionRejectsStaleCacheWrites(t *testing.T) {
+	mr := miniredis.RunT(t)
+	db := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	r := &onuRedisRepo{db}
+	ctx := context.Background()
+	old, _ := r.BeginPonRead(ctx, "rev")
+	keys := []string{"list", "empty", "serial"}
+	save := func(c context.Context) {
+		t.Helper()
+		if err := errors.Join(r.SaveONUInfoList(c, "list", 60, nil), r.SetOnuIDCtx(c, "empty", 60, nil), r.SaveONUSerialList(c, "serial", 60, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(old)
+	if db.Exists(ctx, keys...).Val() != 3 {
+		t.Fatal("missing initial values")
+	}
+	if err := r.ClearPon(ctx, "rev", keys); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveONUInfoList(old, "list", 60, nil); !errors.Is(err, ErrCacheSuperseded) {
+		t.Fatalf("expected stale write rejection, got %v", err)
+	}
+	if db.Exists(ctx, keys...).Val() != 0 {
+		t.Fatal("stale values survived invalidation")
+	}
+	fresh, _ := r.BeginPonRead(ctx, "rev")
+	if PonRevision(fresh) == PonRevision(old) {
+		t.Fatal("unchanged revision")
+	}
+	save(fresh)
+	if db.Exists(ctx, keys...).Val() != 3 {
+		t.Fatal("fresh values missing")
+	}
+	checkLostRevision(t, db)
+	_ = db.Close()
+	failed, _ := r.BeginPonRead(ctx, "rev")
+	if r.setCache(failed, "list", nil, 60) == nil {
+		t.Fatal("missing revision error")
+	}
+}
+
+func checkLostRevision(t *testing.T, db *redis.Client) {
+	t.Helper()
+	ctx := t.Context()
+	r := &onuRedisRepo{db}
+	old, token := r.BeginPonRead(ctx, "lost")
+	if err := r.setCache(old, "snapshot", []byte("initial"), 60); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.Del(ctx, "lost").Result(); n != 1 || err != nil {
+		t.Fatalf("delete revision %d: %v", n, err)
+	}
+	reject := func() {
+		if err := r.setCache(old, "snapshot", nil, 60); !errors.Is(err, ErrCacheSuperseded) {
+			t.Fatalf("accepted stale revision: %v", err)
+		}
+	}
+	reject()
+	fresh, newToken := r.BeginPonRead(ctx, "lost")
+	if token == newToken {
+		t.Fatal("revision reused")
+	}
+	reject()
+	if err := r.setCache(fresh, "snapshot", nil, 60); err != nil {
+		t.Fatal(err)
 	}
 }

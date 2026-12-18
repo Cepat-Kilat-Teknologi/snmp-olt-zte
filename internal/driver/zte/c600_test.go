@@ -313,12 +313,31 @@ func TestC600Driver_RemainingBranches(t *testing.T) {
 	}
 }
 
-func TestC600Driver_DetailPhaseOnlyIsNotFound(t *testing.T) {
+func TestC600Driver_DetailPhaseOnlyMatchesList(t *testing.T) {
 	key := fmt.Sprintf("%s.%d.5", OIDC600OnuPhase, EncodeC600IfIndex(3, 1))
 	repo := &mockSNMP{getMap: map[string]gosnmp.SnmpPDU{key: {Name: key, Value: 4}}}
 	drv, _ := NewC600Driver(repo, nil, config.OLTRuntimeConfig{})
 	det, err := drv.FetchONUDetail(context.Background(), 3, 1, 5)
-	if err != nil || det.ID != 0 {
-		t.Errorf("phase-only slot must be not-found, got %+v err=%v", det, err)
+	if err != nil || det.ID != 5 || det.Status != "Online" {
+		t.Errorf("phase-only slot must match list, got %+v err=%v", det, err)
+	}
+}
+
+func TestC600OccupiedPartialInventory(t *testing.T) {
+	suffix := fmt.Sprintf(".%d", EncodeC600IfIndex(3, 1))
+	m := &mockSNMP{walkData: map[string][]gosnmp.SnmpPDU{}}
+	for i, col := range []string{OIDC600OnuType, OIDC600OnuSN, OIDC600OnuPhase} {
+		k := col + suffix
+		m.walkData[k] = []gosnmp.SnmpPDU{{Name: fmt.Sprintf("%s.%d", k, i+1), Value: 1}}
+	}
+	d := &C600Driver{snmpRepo: m, maxOnuPerPon: 128}
+	ids, err := d.FetchOccupiedOnuIDs(context.Background(), 3, 1)
+	if err != nil || fmt.Sprint(ids) != "[1 2 3]" {
+		t.Fatalf("ids=%v err=%v", ids, err)
+	}
+	m.walkData = nil
+	m.walkErr = map[string]error{OIDC600OnuSN + suffix: context.DeadlineExceeded}
+	if _, err := d.FetchOccupiedOnuIDs(context.Background(), 3, 1); err == nil {
+		t.Fatal("timeout reported as free")
 	}
 }

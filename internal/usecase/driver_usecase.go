@@ -128,13 +128,14 @@ func (u *driverUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID
 		return nil, err
 	}
 
-	key := fmt.Sprintf("drv-onuinfo-b%d-p%d", boardID, ponID)
+	ctx, revision := beginPonRead(ctx, u.redisRepository, u.cacheKey, boardID, ponID)
+	key := revision + fmt.Sprintf("drv-onuinfo-b%d-p%d", boardID, ponID)
 	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
 		redisKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeONUInfo, boardID, ponID))
 		if cached, cacheErr := u.redisRepository.GetONUInfoList(workCtx, redisKey); cacheErr == nil && cached != nil {
 			ttl, ttlErr := u.redisRepository.GetTTL(workCtx, redisKey)
 			if ttlErr == nil && ttl > 0 && ttl < time.Duration(u.cfg.CacheCfg.ONUInfoTTL/5)*time.Second {
-				refreshKey := fmt.Sprintf("drv-refresh-onuinfo-b%d-p%d", boardID, ponID)
+				refreshKey := revision + fmt.Sprintf("drv-refresh-onuinfo-b%d-p%d", boardID, ponID)
 				u.sg.DoChan(refreshKey, func() (res interface{}, err error) {
 					defer func() {
 						if r := recover(); r != nil {
@@ -169,21 +170,22 @@ func (u *driverUsecase) GetByBoardIDAndPonID(ctx context.Context, boardID, ponID
 	if err != nil {
 		return nil, err
 	}
-	return result.([]model.ONUInfoPerBoard), nil
+	return normalizeONUList(result.([]model.ONUInfoPerBoard)), nil
 }
 
 func (u *driverUsecase) GetByBoardIDPonIDAndOnuID(ctx context.Context, boardID, ponID, onuID int) (model.ONUCustomerInfo, error) {
 	if err := u.validateBoardPon(boardID, ponID); err != nil {
 		return model.ONUCustomerInfo{}, err
 	}
-	key := fmt.Sprintf("drv-onu:%d:%d:%d", boardID, ponID, onuID)
+	ctx, revision := beginPonRead(ctx, u.redisRepository, u.cacheKey, boardID, ponID)
+	key := revision + fmt.Sprintf("drv-onu:%d:%d:%d", boardID, ponID, onuID)
 	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
 		return u.drv.FetchONUDetail(workCtx, boardID, ponID, onuID)
 	})
 	if err != nil {
 		return model.ONUCustomerInfo{}, err
 	}
-	return result.(model.ONUCustomerInfo), nil
+	return normalizeONUDetail(result.(model.ONUCustomerInfo)), nil
 }
 
 func (u *driverUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) ([]model.OnuID, error) {
@@ -191,7 +193,8 @@ func (u *driverUsecase) GetEmptyOnuID(ctx context.Context, boardID, ponID int) (
 		return nil, err
 	}
 	noCache := NoCacheFromContext(ctx)
-	key := fmt.Sprintf("drv-empty_onu_id:%d:%d:nocache=%t", boardID, ponID, noCache)
+	ctx, revision := beginPonRead(ctx, u.redisRepository, u.cacheKey, boardID, ponID)
+	key := revision + fmt.Sprintf("drv-empty_onu_id:%d:%d:nocache=%t", boardID, ponID, noCache)
 
 	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
 		redisKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
@@ -225,7 +228,8 @@ func (u *driverUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, po
 		return nil, err
 	}
 	noCache := NoCacheFromContext(ctx)
-	key := fmt.Sprintf("drv-onu_id_sn:%d:%d:nocache=%t", boardID, ponID, noCache)
+	ctx, revision := beginPonRead(ctx, u.redisRepository, u.cacheKey, boardID, ponID)
+	key := revision + fmt.Sprintf("drv-onu_id_sn:%d:%d:nocache=%t", boardID, ponID, noCache)
 
 	result, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
 		redisKey := u.cacheKey(fmt.Sprintf("board_%d_pon_%d_serial_list", boardID, ponID))
@@ -266,7 +270,8 @@ func (u *driverUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID int
 	if err := u.validateBoardPon(boardID, ponID); err != nil {
 		return err
 	}
-	key := fmt.Sprintf("drv-update_empty_onu_id:%d:%d", boardID, ponID)
+	ctx, revision := beginPonRead(ctx, u.redisRepository, u.cacheKey, boardID, ponID)
+	key := revision + fmt.Sprintf("drv-update_empty_onu_id:%d:%d", boardID, ponID)
 	_, err := u.doShared(ctx, key, func(workCtx context.Context) (interface{}, error) {
 		occupied, fetchErr := u.drv.FetchOccupiedOnuIDs(workCtx, boardID, ponID)
 		if fetchErr != nil {
@@ -274,7 +279,7 @@ func (u *driverUsecase) UpdateEmptyOnuID(ctx context.Context, boardID, ponID int
 		}
 		emptyList := buildEmptyOnuIDList(boardID, ponID, u.maxOnuPerPon(), occupied)
 		redisKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
-		if saveErr := u.redisRepository.SetOnuIDCtx(workCtx, redisKey, u.cfg.CacheCfg.EmptyOnuIDTTL, emptyList); saveErr != nil {
+		if saveErr := u.redisRepository.SetOnuIDCtx(repository.WithCacheRefresh(workCtx), redisKey, u.cfg.CacheCfg.EmptyOnuIDTTL, emptyList); saveErr != nil {
 			return nil, apperrors.NewRedisError("Set", saveErr)
 		}
 		return nil, nil
@@ -307,29 +312,17 @@ func (u *driverUsecase) DeleteCache(ctx context.Context, boardID, ponID int) err
 		return apperrors.NewValidationError("invalid board/pon combination",
 			map[string]interface{}{"board_id": boardID, "pon_id": ponID})
 	}
-	redisKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeONUInfo, boardID, ponID))
-	if err := u.redisRepository.Delete(ctx, redisKey); err != nil {
-		return apperrors.NewRedisError("delete cache", err)
-	}
-	serialKey := u.cacheKey(fmt.Sprintf("board_%d_pon_%d_serial_list", boardID, ponID))
-	_ = u.redisRepository.Delete(ctx, serialKey)
-	emptyKey := u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID))
-	_ = u.redisRepository.Delete(ctx, emptyKey)
-	if inv, ok := u.drv.(driver.PonCacheInvalidator); ok {
-		inv.InvalidatePonCache(boardID, ponID)
-	}
-	return nil
+	return u.clearPon(ctx, boardID, ponID, 0)
 }
 
 func (u *driverUsecase) InvalidateONUCache(ctx context.Context, boardID, ponID, onuID int) error {
-	_ = u.redisRepository.Delete(ctx, u.cacheKey(GenerateONUDetailRedisKey(boardID, ponID, onuID)))
-	_ = u.redisRepository.Delete(ctx, u.cacheKey(GenerateRedisKey(RedisKeyTypeONUInfo, boardID, ponID)))
-	_ = u.redisRepository.Delete(ctx, u.cacheKey(fmt.Sprintf("board_%d_pon_%d_serial_list", boardID, ponID)))
-	_ = u.redisRepository.Delete(ctx, u.cacheKey(GenerateRedisKey(RedisKeyTypeEmptyOnuID, boardID, ponID)))
+	return u.clearPon(ctx, boardID, ponID, onuID)
+}
+func (u *driverUsecase) clearPon(ctx context.Context, boardID, ponID, onuID int) error {
 	if inv, ok := u.drv.(driver.PonCacheInvalidator); ok {
 		inv.InvalidatePonCache(boardID, ponID)
 	}
-	return nil
+	return clearPonCache(ctx, u.redisRepository, u.cacheKey, boardID, ponID, onuID)
 }
 
 func (u *driverUsecase) GetUplinkTopology(ctx context.Context) (topo *model.UplinkTopology, err error) {

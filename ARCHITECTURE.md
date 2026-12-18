@@ -63,7 +63,7 @@ utils, middleware and logger import cycle. The client IP comes from
 - `internal/reqctx` is a **leaf package**. It must not import any other internal/pkg code. Both `pkg/logger` and `internal/utils` depend on it.
 - `pkg/logger` imports `reqctx` (for WithRequestID) and `go.uber.org/zap`. Nothing from `internal/` should live here.
 - `internal/utils` re-exports `reqctx.RequestIDKey` as `utils.RequestIDKey` for backwards compatibility with handlers that used the old key, prefer `reqctx` directly in new code.
-- `internal/middleware` may import `pkg/logger`, `pkg/metrics`, `internal/reqctx`, `internal/utils`. It must NOT be imported by utils/logger/reqctx.
+- `internal/middleware` may import `pkg/logger`, `pkg/metrics`, `pkg/sentry`, `internal/errors`, `internal/reqctx`, `internal/utils`. It must NOT be imported by utils/logger/reqctx.
 - `internal/health` must not depend on anything in `internal/` except stdlib types.
 
 ## Key Patterns
@@ -159,7 +159,7 @@ Loaded from `.env` via godotenv. `APP_ENV` is read from the real environment bef
 - `OLT_BOARDS`: physical GPON/EPON slots, optionally `slot:pons` (default `1,2`; a C300 e.g. `3:16,5:8` for a GTGH in slot 3 + GTGO in slot 5; HSGQ XE08ID `1:8`, XE04ID `1:4`). Drives OID generation, validation, pre-warm, power-monitor, and trap decoding. `OLT_PONS_PER_BOARD` (default 16) is the default PON count for bare slots.
 - `OLT_VENDOR` (default `zte`), `OLT_MIB_PROFILE` (default `auto`), `OLT_MAX_ONU_PER_PON` (default `128` ZTE / `64` HSGQ), `OLT_RX_SCALE` (default `100`), `OLT_HTTP_URL` / `OLT_HTTP_USER` / `OLT_HTTP_PASS` / `OLT_HTTP_KEY` / `OLT_HTTP_INSECURE` / `OLT_HTTP_TIMEOUT_SECONDS` (optional HSGQ HTTP enrichment), `ENABLED_VENDORS` (default empty = all): multi-vendor driver selection and per-OLT tuning (`config/config.go`, `config/olts.go`).
 - `OLT_TIMEZONE`: IANA timezone of the OLT clock (default `Asia/Jakarta`, `config/config.go`), used by `internal/usecase/onu.go` to parse `last_online` wall-clock timestamps when computing ONU `uptime` (falls back to fixed WIB `+07:00` if invalid).
-- `OLTS`: **multi-OLT in one instance**: JSON array of `{id,host,port,community,boards}` (boards supports `slot:pons`). When set, overrides `SNMP_*`/`OLT_BOARDS`; each OLT is served at `/api/v1/olt/{id}/...` with a per-OLT SNMP pool + namespaced Redis cache (`olt_<id>_...`). `DEFAULT_OLT` picks which OLT also answers the bare `/board/...` paths. Registry built in `config/olts.go` (`OLTRuntimeConfig`, `BuildOLTRegistry`); wired dynamically in `app/app.go` via `NewOLTRegistry` and `loadRoutesWithRegistry`.
+- `OLTS`: **multi-OLT in one instance**: JSON array of `{id,host,port,community,boards}` (boards supports `slot:pons`). When set, overrides `SNMP_*`/`OLT_BOARDS`; each OLT is served at `/api/v1/olt/{id}/...` with a per-OLT SNMP pool + namespaced Redis cache (`olt_<id>_<fingerprint>_...`). `DEFAULT_OLT` picks which OLT also answers the bare `/board/...` paths. Registry built in `config/olts.go` (`OLTRuntimeConfig`, `BuildOLTRegistry`); wired dynamically in `app/app.go` via `NewOLTRegistry` and `loadRoutesWithRegistry`.
 - `OLTS_FILE`: path to a file holding the same JSON array as `OLTS`; preferred for many OLTs and for mounting community strings as a k8s Secret. Inline `OLTS` wins over `OLTS_FILE`. Resolution (`resolveOLTSJSON` in `config/olts.go`) is **fail-fast**: a set-but-unreadable/empty file aborts startup rather than silently falling back to `SNMP_*`. The Helm chart (`olt.oltsFile`) renders it into a Secret mounted at `/etc/olt/olts.json`.
 - `REGISTRY_URL`, `REGISTRY_API_KEY`: live OLT registry source (`config/registry.go`, `app/app.go`), used at startup when `OLTS` and `OLTS_FILE` are unset. `REGISTRY_STARTUP_TIMEOUT` (Go duration, default `60s`; `"0"` disables retry) bounds startup retry backoff. `REGISTRY_POLL_INTERVAL` (Go duration, default `30s`; `"0"` disables polling) controls the background reconciliation poller in `app/app.go`.
 - `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB`: cache (plus pool/TTL settings `REDIS_MIN_IDLE_CONNECTIONS`, `REDIS_POOL_SIZE`, `REDIS_POOL_TIMEOUT`, `REDIS_ONU_INFO_TTL`, `REDIS_ONU_DETAIL_TTL`, `REDIS_EMPTY_ONU_ID_TTL`, `CACHE_PREWARM`)
@@ -187,3 +187,10 @@ Metrics and audit logging are always on; there is no `METRICS_ENABLED` flag (the
 - `docs/SNMP_TRAP_WEBHOOK.md`: trap listener + webhook notifier
 - `GUIDES.md`: operational guides
 - `docs/INDEX.md`: index of all docs
+
+
+### Driver cache invalidation
+
+The registry namespaces every device, including the default OLT, by ID and a fingerprint of its endpoint, resolved vendor, profile, board map, ONU limit, RX scale and optional `cache_generation`. The fingerprint excludes credentials. Change `cache_generation` (`OLT_CACHE_GENERATION` in legacy mode) on every replica when replacing hardware at an identical endpoint. The first rollout starts with a cold cache. Drain old replicas before depending on cross-replica clears.
+
+Native ZTE and pluggable drivers read a shared random revision per device, board and PON before joining singleflight. A Lua script clears the affected snapshots and rotates the token atomically. Writes with missing or superseded tokens fail. A later read recreates a missing token after eviction. An explicit refresh reports failure if its write was superseded. Revision keys persist per accessed PON until eviction or administrative cleanup. Redis needs GET, SET, DEL, TTL, EVAL and EVALSHA. Use a single Redis instance or primary because these multi-key scripts do not use Redis Cluster hash tags.

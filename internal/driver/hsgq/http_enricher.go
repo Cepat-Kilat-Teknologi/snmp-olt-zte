@@ -21,18 +21,18 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
+	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/repository"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/utils"
 )
 
 const (
-	defaultHTTPTimeout    = 8 * time.Second
-	defaultTokenTTL       = 10 * time.Minute
-	defaultPonCacheTTL    = 15 * time.Second
-	defaultFailCooldown   = 30 * time.Second
-	maxHTTPResponseBytes  = 4 << 20 // 4 MiB safety cap for OLT JSON payloads
-	zteDateTimeLayout     = "2006-01-02 15:04:05"
-	hsgqSlashTimeLayout   = "2006/01/02 15:04:05"
-	hsgqClockOffsetLayout = "2006-01-02 15:04:05-0700"
+	defaultHTTPTimeout   = 8 * time.Second
+	defaultTokenTTL      = 10 * time.Minute
+	defaultPonCacheTTL   = 15 * time.Second
+	defaultFailCooldown  = 30 * time.Second
+	maxHTTPResponseBytes = 4 << 20 // 4 MiB safety cap for OLT JSON payloads
+	zteDateTimeLayout    = "2006-01-02 15:04:05"
+	hsgqSlashTimeLayout  = "2006/01/02 15:04:05"
 )
 
 type httpOnuRow struct {
@@ -57,11 +57,13 @@ type gponHTTPOnuRow struct {
 }
 
 type ponCacheEntry struct {
+	revision  string
 	rows      map[int]httpOnuRow
 	fetchedAt time.Time
 }
 
 type httpEnricher struct {
+	generation  map[int]uint64
 	baseURL     string
 	username    string
 	password    string
@@ -69,7 +71,7 @@ type httpEnricher struct {
 	isGPON      bool
 	client      *http.Client
 
-	loginMu      sync.Mutex // serializes logins; held across I/O, never with mu
+	loginGroup   singleflight.Group
 	sf           singleflight.Group
 	mu           sync.Mutex // guards the fields below; never held across I/O
 	token        string
@@ -137,6 +139,10 @@ func (e *httpEnricher) InvalidatePon(ponID int) {
 		return
 	}
 	e.mu.Lock()
+	if e.generation == nil {
+		e.generation = make(map[int]uint64)
+	}
+	e.generation[ponID]++
 	delete(e.ponCache, ponID)
 	delete(e.ponFailUntil, ponID)
 	e.mu.Unlock()
@@ -163,7 +169,8 @@ func (e *httpEnricher) FetchPon(ctx context.Context, ponID int) (map[int]httpOnu
 	}
 
 	e.mu.Lock()
-	if entry, ok := e.ponCache[ponID]; ok && time.Since(entry.fetchedAt) < defaultPonCacheTTL {
+	revision := repository.PonRevision(ctx)
+	if entry, ok := e.ponCache[ponID]; ok && entry.revision == revision && time.Since(entry.fetchedAt) < defaultPonCacheTTL {
 		rows := clonePonRows(entry.rows)
 		e.mu.Unlock()
 		return rows, true
@@ -172,16 +179,17 @@ func (e *httpEnricher) FetchPon(ctx context.Context, ponID int) (map[int]httpOnu
 		e.mu.Unlock()
 		return nil, false
 	}
+	generation := e.generation[ponID]
 	e.mu.Unlock()
 
 	// One in-flight fetch per PON; e.mu is never held across network I/O.
 	// The shared fetch must outlive the first caller: if that caller cancels,
 	// every coalesced waiter would otherwise get context.Canceled. Each caller
 	// still returns as soon as its own ctx ends.
-	ch := e.sf.DoChan(strconv.Itoa(ponID), func() (any, error) {
+	ch := e.sf.DoChan(fmt.Sprintf("%d:%d:%s", ponID, generation, revision), func() (any, error) {
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*e.client.Timeout)
 		defer cancel()
-		return e.refreshPon(fctx, ponID)
+		return e.refreshPon(fctx, ponID, generation)
 	})
 	var v any
 	select {
@@ -195,7 +203,9 @@ func (e *httpEnricher) FetchPon(ctx context.Context, ponID int) (map[int]httpOnu
 		// nothing about the device.
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			e.mu.Lock()
-			e.ponFailUntil[ponID] = time.Now().Add(defaultFailCooldown)
+			if generation == e.generation[ponID] {
+				e.ponFailUntil[ponID] = time.Now().Add(defaultFailCooldown)
+			}
 			e.mu.Unlock()
 		}
 		return nil, false
@@ -203,14 +213,16 @@ func (e *httpEnricher) FetchPon(ctx context.Context, ponID int) (map[int]httpOnu
 	return clonePonRows(v.(map[int]httpOnuRow)), true
 }
 
-func (e *httpEnricher) refreshPon(ctx context.Context, ponID int) (map[int]httpOnuRow, error) {
+func (e *httpEnricher) refreshPon(ctx context.Context, ponID int, generation uint64) (map[int]httpOnuRow, error) {
 	rows, err := e.fetchWithLogin(ctx, ponID)
 	if err != nil {
 		// A deadline means the OLT is slow, so back off; a cancel is the
 		// caller giving up and says nothing about the device.
 		if !errors.Is(err, context.Canceled) {
 			e.mu.Lock()
-			e.ponFailUntil[ponID] = time.Now().Add(defaultFailCooldown)
+			if generation == e.generation[ponID] {
+				e.ponFailUntil[ponID] = time.Now().Add(defaultFailCooldown)
+			}
 			e.mu.Unlock()
 		}
 		return nil, err
@@ -218,13 +230,22 @@ func (e *httpEnricher) refreshPon(ctx context.Context, ponID int) (map[int]httpO
 
 	byID := make(map[int]httpOnuRow, len(rows))
 	for _, r := range rows {
-		if r.OnuID > 0 {
-			byID[r.OnuID] = r
+		if r.OnuID <= 0 || (r.PortID != 0 && r.PortID != ponID) {
+			continue
 		}
+		// Port-scoped firmware can omit port_id. Prefer an explicit match.
+		if r.PortID == 0 && byID[r.OnuID].PortID == ponID {
+			continue
+		}
+		byID[r.OnuID] = r
 	}
 	e.mu.Lock()
+	if generation != e.generation[ponID] {
+		e.mu.Unlock()
+		return byID, nil
+	}
 	delete(e.ponFailUntil, ponID)
-	e.ponCache[ponID] = ponCacheEntry{rows: byID, fetchedAt: time.Now()}
+	e.ponCache[ponID] = ponCacheEntry{revision: repository.PonRevision(ctx), rows: byID, fetchedAt: time.Now()}
 	e.mu.Unlock()
 	return byID, nil
 }
@@ -260,8 +281,26 @@ func clonePonRows(src map[int]httpOnuRow) map[int]httpOnuRow {
 }
 
 func (e *httpEnricher) ensureToken(ctx context.Context) (string, error) {
-	e.loginMu.Lock()
-	defer e.loginMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	ch := e.loginGroup.DoChan("login", func() (any, error) {
+		loginCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.client.Timeout)
+		defer cancel()
+		return e.cachedLogin(loginCtx)
+	})
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return res.Val.(string), nil
+	}
+}
+
+func (e *httpEnricher) cachedLogin(ctx context.Context) (string, error) {
 	e.mu.Lock()
 	if time.Now().Before(e.tokenExp) {
 		tok := e.token
@@ -509,23 +548,6 @@ func parseHSGQTimestamp(raw string, loc *time.Location) (string, time.Time, bool
 		}
 	}
 	return "", time.Time{}, false
-}
-
-func parseOLTClock(raw string, fallbackLoc *time.Location) (time.Time, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return time.Time{}, false
-	}
-	if t, err := time.Parse(hsgqClockOffsetLayout, s); err == nil {
-		return t, true
-	}
-	if fallbackLoc == nil {
-		fallbackLoc = time.UTC
-	}
-	if t, err := time.ParseInLocation(zteDateTimeLayout, s, fallbackLoc); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
 }
 
 func normalizeHSGQOfflineReason(raw string) string {

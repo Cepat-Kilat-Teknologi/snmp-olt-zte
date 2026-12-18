@@ -7,6 +7,18 @@ Helm chart for deploying the `snmp-olt-zte` multi-vendor OLT monitoring service 
 - Kubernetes 1.23+
 - Helm 3.x
 
+## Application TLS
+
+For HTTPS on the application port, create a Kubernetes TLS Secret in the release namespace with keys `tls.crt` and `tls.key`. Set the following values.
+
+```yaml
+tls:
+  enabled: true
+  existingSecret: olt-api-tls
+```
+
+The chart mounts both files read-only at `tls.certFile` and `tls.keyFile` and uses HTTPS for HTTP liveness and readiness probes. Restart pods after certificate rotation because the mounts use `subPath`. Configure any ingress controller to use HTTPS to the backend as well. For TLS termination at the ingress alone, leave application TLS disabled.
+
 ## Quick Start
 
 ### Option 1: Install from Helm Repository (Recommended)
@@ -76,7 +88,7 @@ helm install my-olt ./examples/helm/snmp-olt-zte \
 ### Multi-OLT & per-tenant access
 
 Serve many OLTs from one release and scope each to a tenant. `olt.olts` is the
-inline JSON registry (or `olt.oltsFile` to render it into a Secret mounted at
+inline JSON registry injected via a Secret alongside the trap community (or `olt.oltsFile` to render it into a Secret mounted at
 `/etc/olt/olts.json`); `auth.apiUsers` maps API keys to users. A caller sees
 only the OLTs whose `user_id` matches theirs (cross-tenant → 404); role
 `admin` sees all.
@@ -86,7 +98,8 @@ olt:
   # Per-OLT topology + owner. boards supports per-slot PON counts ("3:16,5:8").
   olts: |
     [{"id":"c320","user_id":1,"host":"10.0.0.1","community":"public","boards":"1,2"},
-     {"id":"c300a","user_id":2,"host":"10.0.0.2","port":1161,"community":"public","boards":"3:16,5:8"}]
+     {"id":"c300a","user_id":2,"host":"10.0.0.2","port":1161,"community":"public","boards":"3:16,5:8"},
+     {"id":"site3","user_id":2,"vendor":"cdata_epon","host":"192.0.2.3","community":"replace-me","boards":"1:4"}]
   defaultOlt: "c320"   # also served on the bare /api/v1/board/... paths
   # oltsFile: ""       # alternative: same JSON via a mounted Secret file
 

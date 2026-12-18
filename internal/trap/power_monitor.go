@@ -3,8 +3,10 @@ package trap
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,7 +48,9 @@ type PowerMonitor struct {
 	fetcher    ONUListFetcher
 	webhook    *WebhookClient
 	batcher    *Batcher
-	stopCh     chan struct{}
+	ctx        context.Context
+	cancel     context.CancelFunc
+	scanMu     sync.Mutex
 	mu         sync.Mutex
 	alerted    map[string]time.Time // track alerted ONUs to avoid spam
 	cronRunner *cron.Cron           // nil if cron not configured
@@ -55,11 +59,13 @@ type PowerMonitor struct {
 
 // NewPowerMonitor creates a new power monitor
 func NewPowerMonitor(cfg PowerMonitorConfig, fetcher ONUListFetcher, webhook *WebhookClient) *PowerMonitor {
+	ctx, cancel := context.WithCancel(context.Background())
 	pm := &PowerMonitor{
+		ctx: ctx, cancel: cancel,
 		config:  cfg,
 		fetcher: fetcher,
 		webhook: webhook,
-		stopCh:  make(chan struct{}),
+
 		alerted: make(map[string]time.Time),
 	}
 
@@ -130,14 +136,14 @@ func (pm *PowerMonitor) Start() {
 			select {
 			case <-ticker.C:
 				pm.safeScan()
-			case <-pm.stopCh:
+			case <-pm.ctx.Done():
 				logger.Info("power_monitor_stopped")
 				return
 			}
 		}
 	} else {
 		// Cron-only mode: block until stop signal
-		<-pm.stopCh
+		<-pm.ctx.Done()
 		logger.Info("power_monitor_stopped")
 	}
 }
@@ -148,7 +154,7 @@ func (pm *PowerMonitor) Close() error {
 		if pm.cronRunner != nil {
 			pm.cronRunner.Stop()
 		}
-		close(pm.stopCh)
+		pm.cancel()
 	})
 	return nil
 }
@@ -163,71 +169,106 @@ func (pm *PowerMonitor) safeScan() {
 	pm.scan()
 }
 
-// scan checks all board/PON combinations for abnormal RX power
-func (pm *PowerMonitor) scan() {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+type scanStats struct{ scanned, failed, skipped, alerts int }
 
-	logger.Debug("power_monitor_scanning_all_pons")
-	pm.pruneAlerted()
-
-	alertCount := 0
+func (pm *PowerMonitor) targets() []PowerMonitorTarget {
 	if pm.config.Targets != nil {
-		for _, target := range pm.config.Targets() {
-			if target.Fetcher == nil || len(target.BoardPons) == 0 {
-				continue
-			}
-			slots := make([]int, 0, len(target.BoardPons))
-			for s := range target.BoardPons {
-				slots = append(slots, s)
-			}
-			sort.Ints(slots)
-			for _, boardID := range slots {
-				maxPon := target.BoardPons[boardID]
-				for ponID := 1; ponID <= maxPon; ponID++ {
-					alertCount += pm.scanBoardPon(ctx, target.ID, target.Source, target.Fetcher, boardID, ponID)
-				}
-			}
-		}
-	} else {
-		// Scan the configured GPON slots/PONs. Falls back to the legacy C320 grid
-		// ({1,2} x 16) when not configured, so existing setups are unaffected.
-		boards := pm.config.Boards
-		if len(boards) == 0 {
-			boards = []int{1, 2}
-		}
-		ponsPerBoard := pm.config.PonsPerBoard
-		if ponsPerBoard < 1 {
-			ponsPerBoard = 16
-		}
-		for _, boardID := range boards {
-			for ponID := 1; ponID <= ponsPerBoard; ponID++ {
-				alertCount += pm.scanBoardPon(ctx, "", pm.config.Source, pm.fetcher, boardID, ponID)
-			}
-		}
+		return pm.config.Targets()
 	}
+	boards := pm.config.Boards
+	if len(boards) == 0 {
+		boards = []int{1, 2}
+	}
+	ports := pm.config.PonsPerBoard
+	if ports < 1 {
+		ports = 16
+	}
+	specs := make(map[int]int, len(boards))
+	for _, board := range boards {
+		specs[board] = ports
+	}
+	return []PowerMonitorTarget{{Source: pm.config.Source, Fetcher: pm.fetcher, BoardPons: specs}}
+}
 
-	if alertCount > 0 {
-		logger.Warn("power_monitor_abnormal_rx_power_detected", zap.Int("alerts", alertCount))
+// Each OLT gets its own time budget so a stalled device cannot exhaust
+// another device's deadline. The interval and cron schedules can overlap.
+func (pm *PowerMonitor) scan() scanStats {
+	var stats scanStats
+	if !pm.scanMu.TryLock() {
+		logger.Warn("power_monitor_scan_already_running")
+		return stats
+	}
+	defer pm.scanMu.Unlock()
+	pm.pruneAlerted()
+	for _, target := range pm.targets() {
+		if pm.ctx.Err() != nil {
+			return stats
+		}
+		pm.scanTarget(target, &stats)
+	}
+	if stats.failed+stats.skipped > 0 || stats.scanned == 0 {
+		logger.Warn("power_monitor_scan_incomplete", zap.Int("scanned", stats.scanned), zap.Int("failed", stats.failed), zap.Int("skipped", stats.skipped), zap.Int("alerts", stats.alerts))
+	} else if stats.alerts > 0 {
+		logger.Warn("power_monitor_abnormal_rx_power_detected", zap.Int("alerts", stats.alerts))
 	} else {
 		logger.Debug("power_monitor_scan_complete_all_normal")
 	}
+	return stats
 }
 
-func (pm *PowerMonitor) scanBoardPon(ctx context.Context, targetID, source string, fetcher ONUListFetcher, boardID, ponID int) int {
+func (pm *PowerMonitor) scanTarget(target PowerMonitorTarget, stats *scanStats) {
+	if target.Fetcher == nil || len(target.BoardPons) == 0 {
+		stats.skipped++
+		return
+	}
+	ctx, cancel := context.WithTimeout(pm.ctx, 60*time.Second)
+	defer cancel()
+	slots := make([]int, 0, len(target.BoardPons))
+	for s := range target.BoardPons {
+		slots = append(slots, s)
+	}
+	sort.Ints(slots)
+	for _, board := range slots {
+		ports := target.BoardPons[board]
+		for pon := 1; pon <= ports; pon++ {
+			if ctx.Err() != nil {
+				stats.skipped += ports - pon + 1
+				break
+			}
+			n, err := pm.scanBoardPon(ctx, target.ID, target.Source, target.Fetcher, board, pon)
+			if err != nil {
+				stats.failed++
+				logger.Debug("power_monitor_fetch_failed", zap.String("olt_id", target.ID), zap.Int("board", board), zap.Int("pon", pon), zap.Error(err))
+				continue
+			}
+			stats.scanned++
+			stats.alerts += n
+		}
+	}
+}
+
+func powerEligible(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "offline", "los", "dying gasp", "dyinggasp", "poweroff":
+		return false
+	}
+	return true
+}
+
+func (pm *PowerMonitor) scanBoardPon(ctx context.Context, targetID, source string, fetcher ONUListFetcher, boardID, ponID int) (int, error) {
 	onus, err := fetcher.GetByBoardIDAndPonID(ctx, boardID, ponID)
 	if err != nil {
-		return 0
+		return 0, err
 	}
 
 	alerts := 0
 	for _, onu := range onus {
-		if onu.RXPower == "" {
+		if !powerEligible(onu.Status) {
 			continue
 		}
-
-		power, err := strconv.ParseFloat(onu.RXPower, 64)
-		if err != nil {
+		raw := strings.TrimSpace(onu.RXPower)
+		power, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(power) || math.IsInf(power, 0) || power <= -40 || power >= 0 || raw == "-1" {
 			continue
 		}
 
@@ -262,7 +303,7 @@ func (pm *PowerMonitor) scanBoardPon(ctx context.Context, targetID, source strin
 		delete(pm.alerted, alertKey)
 		pm.mu.Unlock()
 	}
-	return alerts
+	return alerts, nil
 }
 
 // alertDedupeWindow is how long an ONU stays silenced after an alert.

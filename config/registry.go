@@ -78,7 +78,11 @@ func fetchRegistryOLTSWithRetry(baseURL, apiKey string) (string, error) {
 // returns "" so the caller falls back to legacy mode. This makes the OLT registry
 // the single source of truth — no OLTS_FILE to edit when adding an OLT.
 func FetchRegistryOLTS(baseURL, apiKey string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return fetchRegistryOLTS(context.Background(), baseURL, apiKey)
+}
+
+func fetchRegistryOLTS(parent context.Context, baseURL, apiKey string) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v1/registry/snmp", http.NoBody)
@@ -131,7 +135,12 @@ type WebhookRemote struct {
 // error) when the registry is empty, so the caller can distinguish "no OLTs" from
 // "registry unreachable".
 func FetchRegistryOLTConfigs(baseURL, apiKey string) ([]OLTRuntimeConfig, error) {
-	js, err := FetchRegistryOLTS(baseURL, apiKey)
+	return FetchRegistryOLTConfigsContext(context.Background(), baseURL, apiKey)
+}
+
+// FetchRegistryOLTConfigsContext cancels the in-flight HTTP request on shutdown.
+func FetchRegistryOLTConfigsContext(ctx context.Context, baseURL, apiKey string) ([]OLTRuntimeConfig, error) {
+	js, err := fetchRegistryOLTS(ctx, baseURL, apiKey)
 	if err != nil {
 		return nil, err
 	}

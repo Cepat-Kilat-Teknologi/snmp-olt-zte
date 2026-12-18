@@ -34,7 +34,7 @@ Index layout: `{baseOID}.{PON}.{ONU}` (two trailing dotted segments; walks are s
 ## 3. Hardware Quirks & Live Audit Findings
 
 - **Rx `"na"` ≠ Offline**: Online ONUs without CTC DDM report `"na"` for Rx/Tx while `.39.1 == 1` (`Online`). Status always follows `.39.1`.
-- **Ghost zero-MAC slots ignored**: Entries with MAC `00:00:00:00:00:00` are skipped in list, detail (`404`), occupied IDs, and serials.
+- **Ghost zero-MAC slots ignored**: Entries with a missing, invalid or zero MAC (`00:00:00:00:00:00`) are skipped in list, detail (`404`), occupied IDs, and serials.
 - **Uplink port filtering**: `G1..G4` (`1G`), `XG1..XG4` (`10G`), `GE*`/`XGE*`, and `eth0` are accepted; HA7304 internal `Pon-Nni*` and Linux VLAN sub-interfaces `eth0.1..eth0.9` are excluded.
 - **Net-SNMP `.8072` auto-detection**: HA7302CST runs Linux 2.6.32 + Net-SNMP and reports `sysObjectID.0 = .1.3.6.1.4.1.8072.3.2.10`. `vendor: "auto"` and `POST /api/v1/test` detect HiOSO automatically via `sysDescr.0` (`HIOSO`/`HA730`) and a live fallback probe to `.25355.3.1.8.1.1.2.1`.
 - **Never walk `.25355.3.2.6.2.1.*`**: Massive MAC table, very slow.

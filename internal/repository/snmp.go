@@ -41,6 +41,7 @@ type snmpRepository struct {
 	cfg     snmpConfig
 	sem     chan struct{} // limits concurrent SNMP operations to prevent OLT saturation
 	useWalk bool          // use GetNext walk instead of GetBulk (robust over slow/public links)
+	poolMu  sync.Mutex    // serializes returning a borrowed connection with closing the pool
 	closed  atomic.Bool   // set to true when Close() is called; guards release()
 	once    sync.Once     // ensures Close() is idempotent
 }
@@ -68,6 +69,11 @@ func NewPonRepository(seed *gosnmp.GoSNMP) SnmpRepositoryInterface {
 // custom concurrency limit. useWalk forces GetNext instead of GetBulk for OLTs on
 // lossy/high-latency links (set per-OLT in the registry).
 func NewPonRepositoryWithConcurrency(seed *gosnmp.GoSNMP, maxConcurrent int, useWalk bool) SnmpRepositoryInterface {
+	return NewPonRepositoryContext(context.Background(), seed, maxConcurrent, useWalk)
+}
+
+// NewPonRepositoryContext stops filling the pool when ctx is canceled.
+func NewPonRepositoryContext(ctx context.Context, seed *gosnmp.GoSNMP, maxConcurrent int, useWalk bool) SnmpRepositoryInterface {
 	cfg := snmpConfig{
 		target:         seed.Target,
 		port:           seed.Port,
@@ -93,7 +99,10 @@ func NewPonRepositoryWithConcurrency(seed *gosnmp.GoSNMP, maxConcurrent int, use
 
 	// Create additional connections to fill the pool
 	for i := 1; i < DefaultPoolSize; i++ {
-		conn, err := createConnection(cfg)
+		if ctx.Err() != nil {
+			break
+		}
+		conn, err := createConnection(ctx, cfg)
 		if err != nil {
 			// If we can't create more connections, proceed with what we have
 			break
@@ -114,8 +123,9 @@ func NewPonRepositoryWithConcurrency(seed *gosnmp.GoSNMP, maxConcurrent int, use
 }
 
 // createConnection creates a new SNMP connection from config
-func createConnection(cfg snmpConfig) (*gosnmp.GoSNMP, error) {
+func createConnection(ctx context.Context, cfg snmpConfig) (*gosnmp.GoSNMP, error) {
 	conn := &gosnmp.GoSNMP{
+		Context:        ctx,
 		Target:         cfg.target,
 		Port:           cfg.port,
 		Community:      cfg.community,
@@ -128,6 +138,7 @@ func createConnection(cfg snmpConfig) (*gosnmp.GoSNMP, error) {
 	if err := conn.Connect(); err != nil {
 		return nil, fmt.Errorf("SNMP pool connect failed: %w", err)
 	}
+	conn.Context = context.Background()
 	return conn, nil
 }
 
@@ -204,22 +215,17 @@ func bindContext(ctx context.Context, conn *gosnmp.GoSNMP) func() {
 // (by a concurrent Reconcile removing this OLT), the connection is closed
 // directly instead of sending on the closed channel.
 func (r *snmpRepository) release(conn *gosnmp.GoSNMP) {
-	if r.closed.Load() {
-		if conn.Conn != nil {
-			_ = conn.Conn.Close()
-		}
+	r.poolMu.Lock()
+	if !r.closed.Load() {
+		// Each checked-out connection reserves one vacant slot.
+		r.pool <- conn
+		r.poolMu.Unlock()
 		return
 	}
-	// Guard against a race where Close() fires between the check above and
-	// the channel send below.
-	defer func() {
-		if rec := recover(); rec != nil {
-			if conn.Conn != nil {
-				_ = conn.Conn.Close()
-			}
-		}
-	}()
-	r.pool <- conn
+	r.poolMu.Unlock()
+	if conn.Conn != nil {
+		_ = conn.Conn.Close()
+	}
 }
 
 // Get retrieves SNMP data for the given OIDs
@@ -285,8 +291,10 @@ func (r *snmpRepository) Walk(ctx context.Context, oid string, walkFunc func(pdu
 // multiple times — subsequent calls are no-ops.
 func (r *snmpRepository) Close() {
 	r.once.Do(func() {
+		r.poolMu.Lock()
 		r.closed.Store(true)
 		close(r.pool)
+		r.poolMu.Unlock()
 		for conn := range r.pool {
 			if conn.Conn != nil {
 				_ = conn.Conn.Close()

@@ -43,6 +43,7 @@ type Batcher struct {
 	mu              sync.Mutex
 	groups          map[Severity]map[string]*batcherEntry
 	stopCh          chan struct{}
+	done            chan struct{}
 	closeOnce       sync.Once
 }
 
@@ -55,12 +56,16 @@ func NewBatcher(webhook *WebhookClient, fetcher ONUDetailFetcher, intervals map[
 		intervals:       intervals,
 		RepeatIntervals: make(map[Severity]time.Duration),
 		groups:          make(map[Severity]map[string]*batcherEntry),
-		stopCh:          make(chan struct{}),
+		stopCh:          make(chan struct{}), done: make(chan struct{}),
 	}
 }
 
 func onuKey(event model.TrapEvent) string {
-	return fmt.Sprintf("%d-%d-%d", event.Board, event.PON, event.OnuID)
+	key := fmt.Sprintf("%d-%d-%d", event.Board, event.PON, event.OnuID)
+	if event.Source != "" {
+		return event.Source + "/" + key
+	}
+	return key
 }
 
 // addLocked inserts event into the queue for sev, removing key from all other
@@ -180,6 +185,7 @@ func (b *Batcher) Remove(event model.TrapEvent) {
 
 // Start begins per-severity flush loops (blocking).
 func (b *Batcher) Start() {
+	defer close(b.done)
 	var wg sync.WaitGroup
 
 	for sev, interval := range b.intervals {
@@ -212,7 +218,18 @@ func (b *Batcher) Start() {
 	logger.Info("batcher_stopped")
 }
 
-// Close stops the batcher and flushes remaining events.
+// Shutdown waits for Start to finish its final flush within the caller's budget.
+func (b *Batcher) Shutdown(ctx context.Context) error {
+	_ = b.Close()
+	select {
+	case <-b.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Close requests a final flush without waiting.
 func (b *Batcher) Close() error {
 	b.closeOnce.Do(func() {
 		close(b.stopCh)
@@ -267,10 +284,16 @@ func (b *Batcher) flushSeverity(sev Severity) {
 		// Re-verify ONU status via SNMP
 		if b.fetcher != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			_ = b.fetcher.InvalidateONUCache(ctx, e.Board, e.PON, e.OnuID)
-			detail, err := b.fetcher.GetByBoardIDPonIDAndOnuID(ctx, e.Board, e.PON, e.OnuID)
+			fetcher := b.fetcher
+			if sf, ok := fetcher.(SourceAwareFetcher); ok && e.Source != "" {
+				if routed := sf.ForSource(e.Source); routed != nil {
+					fetcher = routed
+				}
+			}
+			_ = fetcher.InvalidateONUCache(ctx, e.Board, e.PON, e.OnuID)
+			detail, err := fetcher.GetByBoardIDPonIDAndOnuID(ctx, e.Board, e.PON, e.OnuID)
 			cancel()
-			if err == nil && detail.ID != 0 && detail.Status == "" && sev != SeverityMedium {
+			if err == nil && detail.ID != 0 && statusUnavailable(detail.Status) && sev != SeverityMedium {
 				err = errStatusUnavailable
 			}
 			if err != nil && canRetryVerification(err) {
@@ -299,7 +322,7 @@ func (b *Batcher) flushSeverity(sev Severity) {
 			b.mu.Unlock()
 			if sev == SeverityMedium {
 				rxPower, err := strconv.ParseFloat(detail.RXPower, 64)
-				if err != nil || (rxPower >= b.LowThreshold && rxPower <= b.HighThreshold) {
+				if !powerEligible(detail.Status) || err != nil || (rxPower >= b.LowThreshold && rxPower <= b.HighThreshold) {
 					logger.Info("batcher_rx_power_normalized_skipping",
 						zap.String("name", detail.Name),
 						zap.String("rx_power", detail.RXPower),

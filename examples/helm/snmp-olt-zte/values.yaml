@@ -62,7 +62,7 @@ snmp:
   # -- Maximum concurrent SNMP operations
   maxConcurrent: 5
 
-# -- OLT slot/PON topology (multi-model: C320 + C300)
+# -- OLT slot/PON topology. Use board 1 for HSGQ, HiOSO and C-Data.
 # The OID encoding is identical for C320 and C300 — only the populated GPON
 # slots/cards differ. boards supports per-slot PON counts as "slot:pons"
 # (GTGO=8, GTGH=16):
@@ -124,7 +124,7 @@ cache:
   onuInfoTTL: 1800
   # -- ONU detail cache TTL in seconds (default 15 min)
   onuDetailTTL: 900
-  # -- Empty ONU ID cache TTL in seconds (default 5 min)
+  # -- Empty ONU ID cache TTL in seconds (default 60 seconds)
   emptyOnuIDTTL: 60
   # -- Enable cache pre-warming on startup
   preWarm: true
@@ -133,6 +133,8 @@ cache:
 tls:
   # -- Enable TLS/HTTPS
   enabled: false
+  # -- Existing kubernetes.io/tls Secret in this namespace, required for HTTPS
+  existingSecret: ""
   # -- Path to TLS certificate file
   certFile: /certs/cert.pem
   # -- Path to TLS key file

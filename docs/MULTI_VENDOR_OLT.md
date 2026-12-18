@@ -53,13 +53,13 @@ Key packages:
 In `snmp-olt-zte`, `board_id` is always 1-based (`1..30`):
 
 - Chassis OLTs (ZTE C300/C320/C600/C620) map `board_id` to the physical slot (`"1:16,2:16"`, `"3:16,5:8"`).
-- 1U pizza-box OLTs (HSGQ, HiOSO/HISFOCUS/Joelink, C-Data) always use `board/1` (matching `UplinkCard.Slot: 1`).
+- 1U pizza-box OLTs (HSGQ, HiOSO/HISFOCUS/Joelink, C-Data) always use `board/1` (matching `UplinkCard.Slot: 1`). Omitted board settings resolve to board 1 for these drivers, including after auto-detection. Other explicit slots prevent registration.
 - Requests to `board/0`, an unconfigured slot, or a `pon_id` beyond the card's configured count return HTTP `400 Bad Request`.
 - Per-OLT `onu_id` limits are enforced from `max_onu_per_pon`: `1..128` for GPON and HiOSO flat-LLID, `1..64` for EPON.
 
 ## 4. Shared JSON Contract
 
-All endpoints return the same JSON envelope and field names as ZTE (`internal/model/` and `internal/handler/` are unchanged). Drivers never emit empty strings `""`.
+All endpoints return the same JSON envelope and field names as ZTE (`internal/model/` and `internal/handler/` are unchanged). List and detail responses use placeholders for missing values. The serial lookup endpoint keeps `serial_number: ""` with `serial_error: true` for failed reads.
 
 | Endpoint | JSON Keys (`data`) | Notes |
 |---|---|---|
@@ -78,7 +78,7 @@ All endpoints return the same JSON envelope and field names as ZTE (`internal/mo
 
 ### 4.1 Field Availability & `"N/A"` Reference
 
-No endpoint across any supported vendor returns an empty string `""`. Remaining `"N/A"` values only occur when an ONU is offline (transceiver laser off) or when the vendor's SNMP MIB / firmware does not expose that metric:
+List and detail responses use `"N/A"` for offline optical readings, unavailable metrics and partial SNMP reads.
 
 | Vendor (`vendor`) | Online: Fields That May Be `"N/A"` | Offline: Fields That May Be `"N/A"` | Reason |
 |---|---|---|---|

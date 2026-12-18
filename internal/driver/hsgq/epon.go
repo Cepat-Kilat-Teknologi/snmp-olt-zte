@@ -34,7 +34,6 @@ const (
 
 	OIDOnuRxPower = ".1.3.6.1.4.1.50224.3.3.3.1.4"
 	OIDOnuTxPower = ".1.3.6.1.4.1.50224.3.3.3.1.5"
-	OIDSystemTime = ".1.3.6.1.4.1.50224.3.1.1.2.0"
 )
 
 func init() {
@@ -129,6 +128,7 @@ type EPONDriver struct {
 	maxOnuPerPon int
 	rxScale      float64
 	enricher     *httpEnricher
+	now          func() time.Time
 	oltLoc       *time.Location
 
 	profileMu sync.Mutex
@@ -155,6 +155,7 @@ func NewEPONDriver(snmpRepo repository.SnmpRepositoryInterface, cfg *config.Conf
 		maxOnuPerPon: maxOnu,
 		rxScale:      rxScale,
 		enricher:     newHTTPEnricher(olt),
+		now:          time.Now,
 		oltLoc:       resolveOLTLocation(cfg),
 	}
 
@@ -384,14 +385,7 @@ func (d *EPONDriver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID i
 		row, ok := d.enricher.FetchONU(enrichCtx, ponID, onuID)
 		cancel()
 		if ok && row != nil {
-			now := time.Now().In(d.oltLoc)
-			if prof.name == config.MIBProfileHSGQ {
-				if clkPkt, clkErr := d.snmpRepo.Get(ctx, []string{OIDSystemTime}); clkErr == nil && clkPkt != nil && len(clkPkt.Variables) > 0 {
-					if clkT, okClk := parseOLTClock(driver.PDUString(clkPkt.Variables[0].Value), d.oltLoc); okClk {
-						now = clkT
-					}
-				}
-			}
+			now := d.now().In(d.oltLoc)
 			if dStr := strings.TrimSpace(row.OnuDesc); dStr != "" {
 				desc = dStr
 			}
@@ -439,16 +433,16 @@ func (d *EPONDriver) FetchONUDetail(ctx context.Context, boardID, ponID, onuID i
 func (d *EPONDriver) FetchOccupiedOnuIDs(ctx context.Context, _ int, ponID int) ([]int, error) {
 	prof := d.activeProfile(ctx)
 
-	rows, err := d.walkPonColumn(ctx, prof.onuMAC, ponID)
-	if err != nil {
-		return nil, apperrors.NewSNMPError("Walk", err)
-	}
-	if len(rows) == 0 {
-		if nameRows, nameErr := d.walkPonColumn(ctx, prof.onuName, ponID); nameErr == nil {
-			rows = nameRows
+	rows := make(map[int]struct{})
+	for _, column := range []string{prof.onuMAC, prof.onuName, prof.onuStat} {
+		values, err := d.walkPonColumn(ctx, column, ponID)
+		if err != nil {
+			return nil, apperrors.NewSNMPError("Walk", err)
+		}
+		for id := range values {
+			rows[id] = struct{}{}
 		}
 	}
-
 	ids := make([]int, 0, len(rows))
 	for onuID := range rows {
 		ids = append(ids, onuID)

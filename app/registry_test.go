@@ -109,6 +109,10 @@ func TestOLTRegistry_GetDefault(t *testing.T) {
 
 	t.Run("fallback when default missing", func(t *testing.T) {
 		reg := testRegistry("missing", e1, e2)
+		if _, ok := reg.GetDefault(); ok {
+			t.Fatal("explicit default silently replaced")
+		}
+		reg = testRegistry("", e1, e2)
 		got, ok := reg.GetDefault()
 		if !ok || got != e2 {
 			t.Fatal("should fall back to the lowest ID (c300) when default is missing")
@@ -1236,4 +1240,143 @@ func TestOLTRegistry_Reconcile_DetectionDoesNotBlockReaders(t *testing.T) {
 	close(release)
 	<-done
 	t.Cleanup(func() { reg.Reconcile(nil) })
+}
+
+func TestClosedRegistryRejectsReconcile(t *testing.T) {
+	reg := testRegistry("")
+	reg.Close()
+	reg.Reconcile([]config.OLTRuntimeConfig{{ID: "late", Host: "127.0.0.1", Port: 161, Vendor: config.VendorZTE}})
+	if reg.Len() != 0 {
+		t.Fatal("registry reopened")
+	}
+}
+
+func TestETGORegistrationLimits(t *testing.T) {
+	orig := detectVendorLive
+	defer func() { detectVendorLive = orig }()
+	detectVendorLive = func(context.Context, repository.SnmpRepositoryInterface) (string, string, string, error) {
+		return config.VendorZTEEPON, "", "", nil
+	}
+	for _, vendor := range []string{config.VendorZTEEPON, config.VendorAuto} {
+		reg := testRegistry("etgo")
+		olt := config.OLTRuntimeConfig{ID: "etgo", Host: "127.0.0.1", Port: 16100, Community: "public", Vendor: vendor, BoardPons: map[int]int{1: 16}, MaxConcurrent: 1}
+		reg.Reconcile([]config.OLTRuntimeConfig{olt})
+		if reg.Len() != 0 {
+			t.Fatalf("%s accepted 16 ports", vendor)
+		}
+		olt.BoardPons = map[int]int{1: 8}
+		reg.Reconcile([]config.OLTRuntimeConfig{olt})
+		if reg.Len() != 1 {
+			t.Fatalf("%s rejected 8 ports", vendor)
+		}
+		reg.Close()
+	}
+}
+
+func TestDeviceCacheNamespace(t *testing.T) {
+	o := config.OLTRuntimeConfig{ID: "a", Host: "192.0.2.1", Port: 161, BoardPons: map[int]int{1: 8, 2: 16}}
+	key := deviceCacheNamespace(o, config.VendorZTE)
+	copyOLT := o
+	copyOLT.Community = "changed"
+	copyOLT.BoardPons = map[int]int{2: 16, 1: 8}
+	if key != deviceCacheNamespace(copyOLT, config.VendorZTE) {
+		t.Fatal("unstable key")
+	}
+	for _, change := range []func(*config.OLTRuntimeConfig){
+		func(v *config.OLTRuntimeConfig) { v.Host = "192.0.2.2" },
+		func(v *config.OLTRuntimeConfig) { v.CacheGeneration = "2" },
+		func(v *config.OLTRuntimeConfig) { v.Port++ },
+	} {
+		other := o
+		change(&other)
+		if key == deviceCacheNamespace(other, config.VendorZTE) || oltChangeKey(o) == oltChangeKey(other) {
+			t.Fatal("reused device")
+		}
+	}
+	if key == deviceCacheNamespace(o, config.VendorZTEC600) {
+		t.Fatal("shared key across vendors")
+	}
+}
+
+func TestFixedOLTBoards(t *testing.T) {
+	orig := detectVendorLive
+	defer func() { detectVendorLive = orig }()
+	detectVendorLive = func(context.Context, repository.SnmpRepositoryInterface) (string, string, string, error) {
+		return config.VendorHiOSO, "", "", nil
+	}
+	for _, vendor := range []string{config.VendorHSGQEPON, config.VendorHSGQGPON, config.VendorHiOSO, config.VendorCDataEPON, config.VendorCDataGPON, config.VendorAuto} {
+		reg := testRegistry("fixed")
+		olt := config.OLTRuntimeConfig{ID: "fixed", Host: "127.0.0.1", Port: 16101, Community: "public", Vendor: vendor, BoardPons: map[int]int{1: 8, 2: 8}, MaxConcurrent: 1}
+		reg.Reconcile([]config.OLTRuntimeConfig{olt})
+		if reg.Len() != 0 {
+			t.Fatalf("%s accepted board 2", vendor)
+		}
+		olt.BoardsImplicit = true
+		reg.Reconcile([]config.OLTRuntimeConfig{olt})
+		targets := reg.PowerMonitorTargets()
+		if len(targets) != 1 || len(targets[0].BoardPons) != 1 || targets[0].BoardPons[1] != 8 {
+			t.Fatalf("%s: %+v", vendor, targets)
+		}
+		reg.Close()
+	}
+}
+
+func TestCloseCancelsAutoDetection(t *testing.T) {
+	orig := detectVendorLive
+	defer func() { detectVendorLive = orig }()
+	started := make(chan struct{})
+	detectVendorLive = func(ctx context.Context, _ repository.SnmpRepositoryInterface) (string, string, string, error) {
+		close(started)
+		<-ctx.Done()
+		return "", "", "", ctx.Err()
+	}
+	reg := testRegistry("a")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reg.Reconcile([]config.OLTRuntimeConfig{
+			{ID: "a", Host: "127.0.0.1", Port: 16101, Community: "public", Vendor: config.VendorZTE},
+			{ID: "b", Host: "127.0.0.1", Port: 16102, Community: "public", Vendor: config.VendorAuto},
+		})
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("missing detection")
+	}
+	start := time.Now()
+	reg.Close()
+	<-done
+	if time.Since(start) > 2*time.Second || reg.Len() != 0 {
+		t.Fatal("shutdown did not interrupt discovery")
+	}
+}
+
+func TestPollerCancelsPendingRequest(t *testing.T) {
+	started := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reg := testRegistry("a")
+	defer reg.Close()
+	done := make(chan struct{})
+	go func() { defer close(done); reg.StartPoller(ctx, srv.URL, "", time.Millisecond) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no poll")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("registry request not canceled")
+	}
 }

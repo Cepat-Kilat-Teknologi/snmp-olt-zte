@@ -1,3 +1,12 @@
+{{- $file := and (not .Values.olt.olts) .Values.olt.oltsFile -}}
+{{- $tls := .Values.tls -}}
+{{- $live := deepCopy .Values.livenessProbe -}}
+{{- $ready := deepCopy .Values.readinessProbe -}}
+{{- if $tls.enabled -}}
+  {{- if $live.httpGet }}{{- $_ := set $live.httpGet "scheme" "HTTPS" -}}{{- end -}}
+  {{- if $ready.httpGet }}{{- $_ := set $ready.httpGet "scheme" "HTTPS" -}}{{- end -}}
+  {{- if eq $tls.certFile $tls.keyFile }}{{ fail "TLS certificate and key paths must differ" }}{{ end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -51,6 +60,18 @@ spec:
             - configMapRef:
                 name: {{ include "snmp-olt-zte.fullname" . }}
           env:
+            - name: TRAP_COMMUNITY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "snmp-olt-zte.fullname" . }}
+                  key: TRAP_COMMUNITY
+            {{- if .Values.olt.olts }}
+            - name: OLTS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "snmp-olt-zte.fullname" . }}
+                  key: OLTS
+            {{- end }}
             - name: SNMP_COMMUNITY
               valueFrom:
                 secretKeyRef:
@@ -79,25 +100,50 @@ spec:
                   key: {{ default "TRAP_WEBHOOK_URL" .Values.trap.existingSecretKey }}
             {{- end }}
           livenessProbe:
-            {{- toYaml .Values.livenessProbe | nindent 12 }}
+            {{- toYaml $live | nindent 12 }}
           readinessProbe:
-            {{- toYaml .Values.readinessProbe | nindent 12 }}
+            {{- toYaml $ready | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if and (not .Values.olt.olts) .Values.olt.oltsFile }}
+          {{- if or $file $tls.enabled }}
           volumeMounts:
+            {{- if $tls.enabled }}
+            - name: server-tls
+              mountPath: {{ required "tls.certFile is required" $tls.certFile | quote }}
+              subPath: tls.crt
+              readOnly: true
+            - name: server-tls
+              mountPath: {{ required "tls.keyFile is required" $tls.keyFile | quote }}
+              subPath: tls.key
+              readOnly: true
+            {{- end }}
+            {{- if $file }}
             - name: olts-file
               mountPath: /etc/olt
               readOnly: true
+            {{- end }}
           {{- end }}
-      {{- if and (not .Values.olt.olts) .Values.olt.oltsFile }}
+      {{- if or $file $tls.enabled }}
       volumes:
+        {{- if $tls.enabled }}
+        - name: server-tls
+          secret:
+            secretName: {{ required "tls.existingSecret is required for HTTPS" $tls.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- end }}
+        {{- if $file }}
         - name: olts-file
           secret:
             secretName: {{ include "snmp-olt-zte.fullname" . }}
             items:
               - key: olts.json
                 path: olts.json
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

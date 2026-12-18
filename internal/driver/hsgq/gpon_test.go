@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/config"
 	"github.com/Cepat-Kilat-Teknologi/snmp-olt-zte/v3/internal/driver/nscrtv"
@@ -64,8 +65,6 @@ func TestGPONDriver_SNMPAndHybridHTTP(t *testing.T) {
 			vars := make([]gosnmp.SnmpPDU, 0, len(oids))
 			for _, oid := range oids {
 				switch oid {
-				case OIDSystemTime:
-					vars = append(vars, gosnmp.SnmpPDU{Name: oid, Value: []byte("2026-12-03 10:00:00+0700")})
 				case OIDGponOnuName + "." + idx1:
 					vars = append(vars, gosnmp.SnmpPDU{Name: oid, Value: []byte("Pelanggan-GPON-1")})
 				case OIDGponOnuStatus + "." + idx1:
@@ -113,6 +112,7 @@ func TestGPONDriver_SNMPAndHybridHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGPONDriver: %v", err)
 	}
+	drv.(*GPONDriver).now = func() time.Time { return time.Date(2026, 12, 3, 10, 0, 0, 0, time.FixedZone("WIB", 7*3600)) }
 	if drv.Vendor() != config.VendorHSGQGPON || drv.MaxOnuPerPon() != config.DefaultHSGQGPONMaxOnuPerPon {
 		t.Fatalf("vendor=%q maxOnu=%d", drv.Vendor(), drv.MaxOnuPerPon())
 	}

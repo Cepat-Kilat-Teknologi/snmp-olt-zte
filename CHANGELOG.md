@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.1] - 2026-12-18
+
+### Security
+
+- Helm chart (`3.3.1`): moved inline `OLTS` and `TRAP_COMMUNITY` from `ConfigMap` to `Secret` (`secretKeyRef` in `Deployment`), and added optional application TLS volume mounts with `HTTPS` liveness/readiness probes.
+- HSGQ drivers (`internal/driver/hsgq/{epon,gpon}.go`): stopped querying `.1.3.6.1.4.1.50224.3.1.1.2.0` (`OIDSystemTime`). Uptime and downtime durations now use the host clock in the configured OLT timezone (keep host NTP synced).
+
+### Fixed
+
+- Trap pipeline: scoped batcher deduplication keys to `Source/Board-PON-OnuID`, routed flush-time re-verification to the originating OLT via `SourceAwareFetcher` with cached DNS matching (`SourceAllowlist.MatchesHost`), kept active alarms when SNMP returns `Unknown` or empty status, added `Batcher.Shutdown(ctx)`, and cancelled `webhookRefresher` on shutdown.
+- Optical power & cache: skipped power alerts for offline ONUs (`powerEligible`), normalized sentinel readings (`-1`, `0`, `65535`, `-4000`, offline -> `"N/A"`) without mutating shared slices, added Redis Lua revision fencing (`PonCache`) to block stale writes after refresh, and kept singleflight keys stable when Redis is unavailable.
+- Driver inventory & routing: unioned 3 SNMP columns for occupied ONU IDs in HSGQ and ZTE C600, enforced strict inventory checks on C-Data provisioning endpoints (`onu_id/empty`, `onu_id_sn`) while keeping monitoring endpoints tolerant, fixed ZTE C600 empty-detail checks and ZTE ETGO canonical index validation, deduplicated HSGQ HTTP logins with `singleflight`, and stopped `DEFAULT_OLT` from falling back to another OLT when unavailable.
+- Concurrency: switched `pkg/logger` global state to `atomic.Pointer[zap.Logger]` and waited for `PowerMonitor.Start()` goroutines to exit in `internal/trap/power_monitor_test.go`, fixing a `-race -shuffle=on` data race.
+
+### Changed
+
+- Helm chart `3.3.1` with `appVersion` `3.6.1` and OpenAPI spec `3.6.1`.
+
 ## [3.6.0] - 2026-12-17
 
 ### Added
