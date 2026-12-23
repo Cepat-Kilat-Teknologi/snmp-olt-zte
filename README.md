@@ -523,7 +523,7 @@ Error codes: `VALIDATION_ERROR`, `NOT_FOUND`, `UNAUTHORIZED`, `FORBIDDEN`, `SNMP
 | Pagination Parameter | Default | Max |
 |---------------------|---------|-----|
 | `page` | 1 | - |
-| `limit` | 10 | 100 |
+| `limit` | 10 | 128 |
 
 ## SNMP Trap Listener
 

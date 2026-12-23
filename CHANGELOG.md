@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Paginated ONU list: `limit` goes up to 128, so one request returns a full GPON
+  PON. Since 3.5.0 the limit was cut to 100, and a client that asked for a whole
+  PON with `limit=128` lost every ONU after the 100th without an error.
+
 ## [3.6.1] - 2026-12-18
 
 ### Security
