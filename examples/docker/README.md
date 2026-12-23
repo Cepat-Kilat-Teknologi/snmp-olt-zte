@@ -1,6 +1,6 @@
 # Docker Deployment Examples
 
-Docker deployment patterns for `cepatkilatteknologi/snmp-olt-zte:3.6.1`.
+Docker deployment patterns for `cepatkilatteknologi/snmp-olt-zte:3.6.2`.
 
 The application listens on **TCP 8081** (HTTP API) and **UDP 1620** (SNMP Trap).
 
@@ -32,7 +32,7 @@ docker run -d \
   -e REDIS_PASSWORD=your-redis-password \
   -e TRAP_ENABLED=true \
   -e TZ=Asia/Jakarta \
-  cepatkilatteknologi/snmp-olt-zte:3.6.1
+  cepatkilatteknologi/snmp-olt-zte:3.6.2
 ```
 
 ## 2. With Redis (recommended)

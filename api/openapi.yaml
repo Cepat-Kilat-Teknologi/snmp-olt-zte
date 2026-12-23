@@ -25,7 +25,7 @@ info:
     API contract version is `v1` (endpoint prefix `/api/v1`). The binary
     version and contract version are exposed via `X-App-Version` and
     `X-API-Version` response headers on every request.
-  version: 3.6.1
+  version: 3.6.2
   contact:
     name: API Support
   license:
