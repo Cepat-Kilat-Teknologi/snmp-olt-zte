@@ -8,7 +8,7 @@ import (
 // Constants for default and maximum page sizes, and query parameter names
 var (
 	DefaultPageSize = 10      // Default number of items per page
-	MaxPageSize     = 100     // Maximum allowed items per page
+	MaxPageSize     = 128     // Maximum allowed items per page: a full GPON PON
 	PageVar         = "page"  // Query parameter key for page number
 	PageSizeVar     = "limit" // Query parameter key for page size
 )

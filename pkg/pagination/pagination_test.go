@@ -76,7 +76,7 @@ func TestNew(t *testing.T) {
 			total:         500,
 			expectedPage:  1,
 			expectedSize:  MaxPageSize,
-			expectedCount: 5, // ceil(500/100) = 5
+			expectedCount: 4, // ceil(500/128) = 4
 		},
 		{
 			name:          "Negative total - pageCount should be -1",
@@ -207,6 +207,13 @@ func TestGetPaginationParametersFromRequest(t *testing.T) {
 			limitParam:       "0",
 			expectedPage:     1,
 			expectedPageSize: DefaultPageSize,
+		},
+		{
+			name:             "A full GPON PON fits in one page",
+			pageParam:        "1",
+			limitParam:       "128",
+			expectedPage:     1,
+			expectedPageSize: 128,
 		},
 		{
 			name:             "Limit above max - capped",
