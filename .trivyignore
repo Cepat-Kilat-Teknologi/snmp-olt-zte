@@ -1,0 +1,2 @@
+# Accepted Trivy findings. The image gate fails on fixable CRITICAL and HIGH.
+# One CVE or GHSA id per line, with the reason and a review date above it.
