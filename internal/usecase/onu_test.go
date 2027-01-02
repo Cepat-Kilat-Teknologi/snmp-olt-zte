@@ -4775,3 +4775,22 @@ func TestGetOnuIDAndSerialNumber_ReadsSerialsInOneWalk(t *testing.T) {
 		t.Errorf("gets = %d, want 1", gets)
 	}
 }
+
+func TestGetOnuIDAndSerialNumber_EmptyPONSkipsSerialWalk(t *testing.T) {
+	var walks atomic.Int32
+	snmpRepo := &mockSnmpRepository{
+		BulkWalkFunc: func(oid string, walkFn func(pdu gosnmp.SnmpPDU) error) error {
+			walks.Add(1)
+			return nil
+		},
+	}
+	uc := NewOnuUsecase(snmpRepo, &mockRedisRepository{}, createTestConfig())
+
+	result, err := uc.GetOnuIDAndSerialNumber(context.Background(), 1, 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result) != 0 || walks.Load() != 1 {
+		t.Errorf("result=%d walks=%d, want 0/1", len(result), walks.Load())
+	}
+}

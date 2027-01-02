@@ -730,7 +730,10 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 
 		// Loop through onuIDList to get ONU Serial Number
 		partial := false
-		walked := u.walkSerialNumbers(workCtx, oltConfig.OnuSerialNumberOID)
+		var walked map[int]string
+		if len(onuIDList) > 0 {
+			walked = u.walkSerialNumbers(workCtx, oltConfig.OnuSerialNumberOID)
+		}
 		for _, onuInfo := range onuIDList {
 			var err error
 			onuSerialNumber := walked[onuInfo.ID]
