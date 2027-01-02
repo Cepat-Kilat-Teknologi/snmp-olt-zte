@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `onu_id_sn` reads the serial numbers of a PON with one SNMP walk instead of one
+  GET per ONU. On a full PON the live read (`?nocache=true`) outlasted the
+  timeout of write clients, so provision and replace failed before reaching the
+  OLT.
+
 ## [3.6.2] - 2026-12-23
 
 ### Fixed

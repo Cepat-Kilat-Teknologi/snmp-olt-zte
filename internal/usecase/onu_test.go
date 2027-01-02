@@ -3726,9 +3726,16 @@ func TestGetOnuIDAndSerialNumber_SaveCacheError(t *testing.T) {
 	}
 }
 
+// testSerialOIDSuffix ends the serial number OID of createTestConfig. Mocks
+// answer the serial walk with nothing so serials are read by GET.
+const testSerialOIDSuffix = ".1.1.3"
+
 func serialTestRepos(failOID string, failFirstOnly bool, gets map[string]int, saves *atomic.Int32) (*mockSnmpRepository, *mockRedisRepository) {
 	snmpRepo := &mockSnmpRepository{
 		BulkWalkFunc: func(oid string, walkFn func(pdu gosnmp.SnmpPDU) error) error {
+			if strings.HasSuffix(oid, testSerialOIDSuffix) {
+				return nil
+			}
 			for _, id := range []string{"1", "2"} {
 				if err := walkFn(gosnmp.SnmpPDU{Name: oid + "." + id, Type: gosnmp.OctetString, Value: []byte("ONU" + id)}); err != nil {
 					return err
@@ -4174,6 +4181,9 @@ func TestGetOnuIDAndSerialNumber_NoCacheDoesNotShareSingleflightWithCachedRead(t
 		var snmpWalks atomic.Int32
 		snmpRepo := &mockSnmpRepository{
 			BulkWalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+				if strings.HasSuffix(oid, testSerialOIDSuffix) {
+					return nil
+				}
 				snmpWalks.Add(1)
 				return walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("FreshONU")})
 			},
@@ -4260,6 +4270,9 @@ func TestGetOnuIDAndSerialNumber_NoCacheDoesNotShareSingleflightWithCachedRead(t
 
 		snmpRepo := &mockSnmpRepository{
 			BulkWalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+				if strings.HasSuffix(oid, testSerialOIDSuffix) {
+					return nil
+				}
 				close(walkStarted)
 				<-releaseWalk
 				return walkFunc(gosnmp.SnmpPDU{Name: oid + ".1", Type: gosnmp.OctetString, Value: []byte("FreshONU")})
@@ -4711,5 +4724,54 @@ func TestNativePowerBeforeOffset(t *testing.T) {
 	}
 	if p, err := nativePower(5000); err != nil || p != "-20.00" {
 		t.Fatalf("valid reading %s %v", p, err)
+	}
+}
+
+// A PON serial list costs two walks; a GET per ONU made a full PON exceed the
+// timeout of write clients that check it before provisioning.
+func TestGetOnuIDAndSerialNumber_ReadsSerialsInOneWalk(t *testing.T) {
+	cfg := &config.Config{
+		OltCfg:      config.OltConfig{BaseOID1: "1.3.6.1.4.1"},
+		BoardPonMap: make(map[config.BoardPonKey]*config.BoardPonConfig),
+	}
+	cfg.BoardPonMap[config.BoardPonKey{BoardID: 1, PonID: 1}] = &config.BoardPonConfig{
+		OnuIDNameOID:       ".1.1.1",
+		OnuSerialNumberOID: ".1.3.1",
+	}
+	serialOID := cfg.OltCfg.BaseOID1 + ".1.3.1"
+
+	gets := 0
+	snmpRepo := &mockSnmpRepository{
+		WalkFunc: func(oid string, walkFunc func(pdu gosnmp.SnmpPDU) error) error {
+			if oid != serialOID {
+				for _, id := range []string{".1", ".2", ".3"} {
+					_ = walkFunc(gosnmp.SnmpPDU{Name: oid + id, Value: []byte("name")})
+				}
+				return nil
+			}
+			_ = walkFunc(gosnmp.SnmpPDU{Name: "." + oid + ".1", Value: []byte("1,ZTEG00000001")})
+			_ = walkFunc(gosnmp.SnmpPDU{Name: "." + oid + ".2", Value: []byte("ZTEG00000002")})
+			return nil
+		},
+		// ONU 3 is missing from the serial walk and is read on its own.
+		GetFunc: func(_ []string) (*gosnmp.SnmpPacket, error) {
+			gets++
+			return &gosnmp.SnmpPacket{Variables: []gosnmp.SnmpPDU{{Value: []byte("ZTEG00000003")}}}, nil
+		},
+	}
+
+	uc := NewOnuUsecase(snmpRepo, &mockRedisRepository{}, cfg)
+	result, err := uc.GetOnuIDAndSerialNumber(context.Background(), 1, 1)
+
+	if err != nil || len(result) != 3 {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	for i, want := range []string{"ZTEG00000001", "ZTEG00000002", "ZTEG00000003"} {
+		if result[i].SerialNumber != want || result[i].SerialError {
+			t.Errorf("ONU %d = %+v, want serial %s", i+1, result[i], want)
+		}
+	}
+	if gets != 1 {
+		t.Errorf("gets = %d, want 1", gets)
 	}
 }
