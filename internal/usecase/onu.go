@@ -912,7 +912,8 @@ func (u *onuUsecase) getONUType(ctx context.Context, OnuTypeOID, onuID string) (
 }
 
 // walkSerialNumbers reads every serial number of a PON in one walk, keyed by
-// ONU ID. ONUs it misses, or a failed walk, are left to a GET per ONU.
+// ONU ID. A failed walk keeps the serials it delivered; only the ONUs missing
+// from the result are read with a GET each.
 func (u *onuUsecase) walkSerialNumbers(ctx context.Context, serialOID string) map[int]string {
 	serials := make(map[int]string)
 	err := u.snmpRepository.BulkWalk(ctx, u.cfg.OltCfg.BaseOID1+serialOID, func(pdu gosnmp.SnmpPDU) error {
