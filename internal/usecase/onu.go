@@ -730,8 +730,16 @@ func (u *onuUsecase) GetOnuIDAndSerialNumber(ctx context.Context, boardID, ponID
 
 		// Loop through onuIDList to get ONU Serial Number
 		partial := false
+		var walked map[int]string
+		if len(onuIDList) > 0 {
+			walked = u.walkSerialNumbers(workCtx, oltConfig.OnuSerialNumberOID)
+		}
 		for _, onuInfo := range onuIDList {
-			onuSerialNumber, err := u.getSerialNumber(workCtx, oltConfig.OnuSerialNumberOID, strconv.Itoa(onuInfo.ID))
+			var err error
+			onuSerialNumber := walked[onuInfo.ID]
+			if onuSerialNumber == "" {
+				onuSerialNumber, err = u.getSerialNumber(workCtx, oltConfig.OnuSerialNumberOID, strconv.Itoa(onuInfo.ID))
+			}
 			if err != nil {
 				// One retry: a failed shared GET is not remembered, so this is a new read.
 				onuSerialNumber, err = u.getSerialNumber(workCtx, oltConfig.OnuSerialNumberOID, strconv.Itoa(onuInfo.ID))
@@ -901,6 +909,21 @@ func (u *onuUsecase) getONUType(ctx context.Context, OnuTypeOID, onuID string) (
 		return "", err
 	}
 	return utils.ExtractName(result.Variables[0].Value), nil // Extract and return type
+}
+
+// walkSerialNumbers reads every serial number of a PON in one walk, keyed by
+// ONU ID. A failed walk keeps the serials it delivered; only the ONUs missing
+// from the result are read with a GET each.
+func (u *onuUsecase) walkSerialNumbers(ctx context.Context, serialOID string) map[int]string {
+	serials := make(map[int]string)
+	err := u.snmpRepository.BulkWalk(ctx, u.cfg.OltCfg.BaseOID1+serialOID, func(pdu gosnmp.SnmpPDU) error {
+		serials[utils.ExtractIDOnuID(pdu.Name)] = utils.ExtractSerialNumber(pdu.Value)
+		return nil
+	})
+	if err != nil {
+		logger.WithRequestID(ctx).Warn("onu_serial_walk_failed", zap.Error(err))
+	}
+	return serials
 }
 
 func (u *onuUsecase) getSerialNumber(ctx context.Context, OnuSerialNumberOID, onuID string) (string, error) {
